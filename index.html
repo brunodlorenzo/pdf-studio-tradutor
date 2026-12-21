@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PDF Studio — Leitor &amp; Tradutor Dinâmico</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-theme="claro">
+
+  <!-- Barra Superior Compacta e Simétrica -->
+  <header class="topbar">
+    <!-- Linha 1: Isometria 50% / 50% (Caixa de Caminho termina exatamente no meio da página) -->
+    <form id="pdfPathForm" class="topbar-source" autocomplete="off">
+      <div class="source-left">
+        <div class="brand" aria-label="PDF Studio">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-name">PDF Studio</span>
+        </div>
+
+        <label for="pdfPathInput" class="sr-only">Caminho completo do arquivo PDF</label>
+        <input
+          type="text"
+          id="pdfPathInput"
+          class="path-input"
+          placeholder="Cole ou digite o caminho do PDF (abre automaticamente)…"
+          spellcheck="false"
+        >
+      </div>
+
+      <div class="source-right">
+        <!-- Barra de carregamento não-bloqueante ao lado do caminho -->
+        <div id="exportProgressBar" class="export-progress-pill" role="status" aria-live="polite" hidden>
+          <span class="export-spinner" aria-hidden="true"></span>
+          <span id="exportProgressText" class="export-progress-text">Preparando…</span>
+          <div class="export-mini-track" aria-hidden="true">
+            <div id="exportProgressFill" class="export-mini-fill"></div>
+          </div>
+          <span id="exportProgressPct" class="export-progress-pct">0%</span>
+          <button type="button" id="btnCancelExport" class="export-cancel-btn" title="Cancelar exportação" aria-label="Cancelar exportação">✕</button>
+        </div>
+
+        <div class="source-right-actions">
+          <button type="button" class="btn" id="btnPickNative" title="Procurar arquivo PDF no computador">
+            📂 Procurar
+          </button>
+          <input type="file" id="hiddenFileInput" accept="application/pdf,.pdf" hidden>
+
+          <div class="mode-switch" role="tablist" aria-label="Modo de leitura">
+            <button type="button" role="tab" aria-selected="true" class="mode-btn active" id="modePdfBtn">PDF</button>
+            <button type="button" role="tab" aria-selected="false" class="mode-btn" id="modeTextBtn">Texto</button>
+          </div>
+        </div>
+      </div>
+    </form>
+
+    <!-- Linha 2: Controles de Leitura à esquerda | Baixar, Salvar, Salvos e Copiar no canto direito -->
+    <div class="topbar-controls">
+      <div class="controls-left">
+        <div class="ctrl-group">
+          <button type="button" class="btn btn-primary" id="btnPlay" title="Ouvir ou Pausar (Espaço)">
+            ▶ Ouvir
+          </button>
+          <button type="button" class="btn btn-icon" id="btnStop" title="Parar leitura (Esc)">
+            ⏹
+          </button>
+          <button type="button" class="btn btn-icon" id="btnPrevSent" title="Frase anterior">⏮</button>
+          <button type="button" class="btn btn-icon" id="btnNextSent" title="Próxima frase">⏭</button>
+        </div>
+
+        <span class="divider" aria-hidden="true"></span>
+
+        <div class="ctrl-group">
+          <label class="range-label" for="rateRange" title="Velocidade da fala">
+            <span>Vel.</span>
+            <input type="range" id="rateRange" min="0.75" max="2.0" step="0.05" value="1.15">
+            <span id="rateValue" class="mono-val">1.15x</span>
+          </label>
+        </div>
+
+        <span class="divider" aria-hidden="true"></span>
+
+        <div class="ctrl-group">
+          <button type="button" class="btn btn-icon" id="btnFontDec" title="Diminuir tamanho do texto (PDF e Tradução)">A−</button>
+          <span id="fontSizeVal" class="mono-val">20px</span>
+          <button type="button" class="btn btn-icon" id="btnFontInc" title="Aumentar tamanho do texto (PDF e Tradução)">A+</button>
+
+          <label for="themeSelect" class="sr-only">Tema visual</label>
+          <select id="themeSelect" class="select-compact" title="Tema visual do PDF e da tradução">
+            <option value="claro">☀ Claro</option>
+            <option value="escuro">🌙 Escuro</option>
+            <option value="sepia">📜 Sépia</option>
+            <option value="contraste">⚡ Contraste</option>
+          </select>
+
+          <div class="popover-anchor">
+            <button type="button" class="btn btn-icon" id="btnOptions" title="Voz neural, cores personalizadas e preferências">⚙</button>
+            <div id="optionsPopover" class="popover-panel" hidden>
+              <div class="popover-title">Voz Neural</div>
+              <label class="pop-stack" for="voiceSelect">
+                <span>Voz de leitura (Microsoft Neural recomendado)</span>
+                <select id="voiceSelect" class="select-full"></select>
+              </label>
+
+              <hr class="pop-hr">
+              <div class="popover-title">Cores (PDF &amp; Tradução)</div>
+              <label class="pop-row">
+                <span>Cor do texto</span>
+                <input type="color" id="colorFg" value="#0f172a">
+              </label>
+              <label class="pop-row">
+                <span>Cor do fundo do PDF</span>
+                <input type="color" id="colorBg" value="#ffffff">
+              </label>
+              <button type="button" class="btn btn-sm btn-full" id="btnResetColors">Restaurar cores do tema</button>
+
+              <hr class="pop-hr">
+              <div class="popover-title">Leitura &amp; Idioma</div>
+              <label class="pop-check">
+                <input type="checkbox" id="chkAutoSpeak" checked>
+                <span>Ler automaticamente ao abrir/virar página</span>
+              </label>
+              <label class="pop-check">
+                <input type="checkbox" id="chkAutoPage" checked>
+                <span>Avançar página automaticamente ao terminar</span>
+              </label>
+              <label class="pop-check">
+                <input type="checkbox" id="chkSkipHeaders" checked>
+                <span>Ignorar cabeçalhos e rodapés repetitivos</span>
+              </label>
+              <label class="pop-check">
+                <input type="checkbox" id="chkShowOriginal">
+                <span>Exibir original abaixo de cada bloco à direita</span>
+              </label>
+              <label class="pop-row">
+                <span>Idioma destino</span>
+                <select id="targetLangSelect" class="select-compact">
+                  <option value="pt">Português (BR)</option>
+                  <option value="en">Inglês</option>
+                  <option value="es">Espanhol</option>
+                </select>
+              </label>
+              <hr class="pop-hr">
+              <button type="button" class="btn btn-sm btn-danger btn-full" id="btnShutdownApp" title="Encerrar o servidor em segundo plano do PDF Studio">⏻ Encerrar PDF Studio</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="status-pill" id="statusPill" role="status" aria-live="polite">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">Pronto</span>
+        </div>
+      </div>
+
+      <!-- Canto Direito: Baixar, Salvar, Salvos e Copiar -->
+      <div class="controls-right">
+        <button type="button" class="btn" id="btnDownload" title="Baixar PDF vetorial traduzido direto em Downloads (fundo branco)">⬇ Baixar</button>
+        <button type="button" class="btn" id="btnSave" title="Salvar PDF vetorial traduzido na pasta Salvos (fundo branco)">💾 Salvar</button>
+        <button type="button" class="btn" id="btnSaved" title="Ver PDFs e traduções salvas">📁 Salvos</button>
+        <button type="button" class="btn" id="btnCopy" title="Copiar toda a tradução desta página">📄 Copiar</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Área Principal: Modo PDF Split-View -->
+  <main id="pdfWorkspace" class="workspace">
+    <!-- BOX ESQUERDO: PDF Traduzido Dinâmico (estilo Google Lens otimizado) -->
+    <section class="pane pane-pdf" id="pdfPane" aria-label="Visualizador de PDF traduzido">
+      <div class="pane-header">
+        <div class="pane-title-wrap">
+          <span class="pane-badge pane-badge-accent">PDF</span>
+          <h2 class="pane-title" id="pdfDocTitle">Nenhum PDF aberto</h2>
+        </div>
+
+        <div class="pane-tools">
+          <div class="lens-switch" role="group" aria-label="Visualização do PDF">
+            <button type="button" class="lens-btn active" id="btnViewTranslated" title="PDF com texto traduzido no lugar (estilo Lens)">Traduzido</button>
+            <button type="button" class="lens-btn" id="btnViewOriginal" title="Ver PDF original sem sobreposição">Original</button>
+          </div>
+
+          <div class="page-nav" aria-label="Navegação de páginas">
+            <button type="button" class="btn btn-sm btn-icon" id="btnPrevPage" title="Página anterior (←)" disabled>◀</button>
+            <input type="number" id="pageInput" class="page-input" min="1" value="1" aria-label="Número da página" disabled>
+            <span class="page-total" id="pageTotal">/ 0</span>
+            <button type="button" class="btn btn-sm btn-icon" id="btnNextPage" title="Próxima página (→)" disabled>▶</button>
+          </div>
+
+          <div class="zoom-nav" aria-label="Zoom do PDF">
+            <button type="button" class="btn btn-sm btn-icon" id="btnZoomOut" title="Reduzir zoom">−</button>
+            <button type="button" class="btn btn-sm" id="btnZoomFit" title="Ajustar à largura da caixa">Ajustar</button>
+            <button type="button" class="btn btn-sm btn-icon" id="btnZoomIn" title="Ampliar zoom">+</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="pane-body pdf-scroll" id="pdfScrollArea">
+        <!-- Estado Inicial Limpo (Sem PDF carregado) -->
+        <div id="pdfEmptyState" class="empty-state">
+          <div class="empty-card">
+            <div class="empty-icon" aria-hidden="true">📄</div>
+            <h3>Abra um PDF para traduzir no próprio layout</h3>
+            <p>Cole ou digite o caminho completo na barra superior (abre automaticamente), arraste um arquivo <strong>.pdf</strong> para cá ou clique em <strong>Procurar</strong>.</p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary" id="btnEmptyPick">📂 Procurar PDF no PC</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Overlay de Arrastar e Soltar -->
+        <div id="dropOverlay" class="drop-overlay" hidden>
+          <div class="drop-inner">Solte o arquivo PDF aqui para abrir</div>
+        </div>
+
+        <!-- Palco do PDF + Camada Google Lens Traduzida + Destaques -->
+        <div id="pdfStageWrap" class="pdf-stage-wrap" hidden>
+          <div id="pdfStage" class="pdf-stage">
+            <canvas id="pdfCanvas"></canvas>
+            <div id="pdfLensLayer" class="pdf-lens-layer" aria-label="Camada de tradução sobre o PDF"></div>
+            <div id="pdfOverlay" class="pdf-overlay" aria-label="Blocos interativos do PDF"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Divisor Redimensionável (Exatamente no centro 50%) -->
+    <div
+      id="paneResizer"
+      class="pane-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Redimensionar painéis"
+      tabindex="0"
+    ></div>
+
+    <!-- BOX DIREITO: Tradução Simples em Tempo Real -->
+    <section class="pane pane-trans" id="transPane" aria-label="Tradução simples em tempo real">
+      <div class="pane-header">
+        <div class="pane-title-wrap">
+          <span class="pane-badge pane-badge-accent">PT-BR</span>
+          <h2 class="pane-title">Tradução Simples</h2>
+          <span class="lang-chip" id="langChip" hidden>AUTO → PT</span>
+        </div>
+
+        <div class="pane-tools">
+          <span class="progress-meta" id="pageProgressMeta"></span>
+          <button type="button" class="btn btn-sm btn-icon" id="btnRetranslate" title="Reextrair e retraduzir esta página" hidden>↻</button>
+        </div>
+      </div>
+
+      <div class="progress-track" aria-hidden="true">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+
+      <div class="pane-body trans-scroll" id="transScrollArea">
+        <div id="transContainer" class="trans-container">
+          <div class="trans-placeholder">
+            Assim que um PDF for aberto, a versão visual traduzida aparece à esquerda e a leitura limpa em português aparece aqui em tempo real.
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Área Alternativa: Modo Texto Rápido -->
+  <main id="textWorkspace" class="text-workspace" hidden>
+    <div class="text-card">
+      <div class="text-input-head">
+        <div>
+          <label for="quickTextInput" class="text-label">Texto Original</label>
+          <span class="text-hint">Digite livremente e clique em <strong>Traduzir</strong> (ou Ctrl+Enter) • Colar com <strong>Ctrl+V</strong> traduz automaticamente</span>
+        </div>
+        <div class="ctrl-group">
+          <button type="button" class="btn btn-sm btn-primary" id="btnTranslateManual" title="Traduzir texto digitado (Ctrl+Enter)">🌐 Traduzir</button>
+          <button type="button" class="btn btn-sm" id="btnPasteText" title="Colar da área de transferência e traduzir">📋 Colar</button>
+          <button type="button" class="btn btn-sm btn-danger" id="btnClearText" title="Limpar texto">🗑 Limpar</button>
+        </div>
+      </div>
+      <textarea
+        id="quickTextInput"
+        class="quick-textarea"
+        placeholder="Digite manualmente sem interrupções (clique em Traduzir quando terminar) ou cole um trecho com Ctrl+V para traduzir automaticamente…"
+      ></textarea>
+      <div id="quickTextOutput" class="trans-container quick-output">
+        <div class="trans-placeholder">A tradução aparecerá aqui.</div>
+      </div>
+    </div>
+  </main>
+
+  <!-- Modal Rápido Não-Bloqueante: Baixar ou Salvar PDF Vetorial Traduzido -->
+  <dialog id="savePdfDialog" class="modal-dialog" aria-labelledby="saveDialogTitle">
+    <form id="savePdfForm" class="modal-card" method="dialog">
+      <div class="modal-head">
+        <h3 id="saveDialogTitle">💾 Salvar PDF Traduzido</h3>
+        <button type="button" class="btn btn-sm btn-icon" id="btnCloseSaveDialog" aria-label="Fechar">✕</button>
+      </div>
+
+      <p class="modal-desc">
+        Gera um <strong>.pdf vetorial leve e real</strong> (texto selecionável, fonte equivalente e imagens intactas) com <strong>fundo branco padrão</strong>. O processo roda em segundo plano para você continuar usando o app.
+      </p>
+
+      <label class="pop-stack" for="saveFileNameInput">
+        <span>Nome do arquivo (sem extensão)</span>
+        <input type="text" id="saveFileNameInput" class="path-input" required>
+      </label>
+
+      <fieldset class="save-scope-group">
+        <legend>O que exportar:</legend>
+        <label class="scope-option">
+          <input type="radio" name="saveScope" value="current" checked>
+          <span>
+            <strong id="saveCurrentLabel">Página atual traduzida</strong>
+            <small>Rápido e ultraleve</small>
+          </span>
+        </label>
+        <label class="scope-option">
+          <input type="radio" name="saveScope" value="all">
+          <span>
+            <strong id="saveAllLabel">PDF inteiro traduzido</strong>
+            <small>Traduz as páginas restantes em segundo plano</small>
+          </span>
+        </label>
+      </fieldset>
+
+      <label class="pop-check" for="chkAlsoOtherDest">
+        <input type="checkbox" id="chkAlsoOtherDest">
+        <span id="alsoOtherDestLabel">Também baixar uma cópia em Downloads</span>
+      </label>
+
+      <div class="modal-actions">
+        <button type="button" class="btn" id="btnCancelSave">Cancelar</button>
+        <button type="submit" class="btn btn-primary" id="btnConfirmSave">Gerar em segundo plano</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Gaveta Lateral: Traduções e PDFs Salvos -->
+  <aside id="savedDrawer" class="drawer" aria-label="PDFs e traduções salvas" hidden>
+    <div class="drawer-header">
+      <div>
+        <h3>📁 Salvos</h3>
+        <small class="drawer-sub">Pasta Tradutor_PDF\Salvos (.pdf vetorial e .txt)</small>
+      </div>
+      <button type="button" class="btn btn-sm btn-icon" id="btnCloseSaved" aria-label="Fechar salvos">✕</button>
+    </div>
+    <div id="savedList" class="drawer-body"></div>
+  </aside>
+
+  <!-- Notificação Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- PDF.js + pdf-lib + fontkit Locais -->
+  <script src="/vendor/pdf.min.js"></script>
+  <script src="/vendor/pdf-lib.min.js"></script>
+  <script src="/vendor/fontkit.umd.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

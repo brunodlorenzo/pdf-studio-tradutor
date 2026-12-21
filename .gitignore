@@ -1,0 +1,15 @@
+# Pastas geradas / dados pessoais do usuário
+Salvos/
+t.txt
+dist/
+build_tmp/
+
+# Logs e arquivos temporários do sistema
+*.log
+*.tmp
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# Node (caso use em desenvolvimento)
+node_modules/
