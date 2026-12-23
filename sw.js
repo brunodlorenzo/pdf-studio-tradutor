@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdf-studio-v1';
+const CACHE_NAME = 'pdf-studio-v2';
 const APP_ASSETS = [
   './',
   './index.html',

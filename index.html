@@ -157,6 +157,7 @@
 
       <!-- Canto Direito: Baixar, Salvar, Salvos e Copiar -->
       <div class="controls-right">
+        <button type="button" class="btn" id="btnImages" title="Extrair as imagens originais desta página">🖼 Imagens</button>
         <button type="button" class="btn" id="btnDownload" title="Baixar PDF vetorial traduzido direto em Downloads (fundo branco)">⬇ Baixar</button>
         <button type="button" class="btn" id="btnSave" title="Salvar PDF vetorial traduzido neste navegador (IndexedDB)">💾 Salvar</button>
         <button type="button" class="btn" id="btnSaved" title="Ver PDFs e traduções salvas neste navegador">📁 Salvos</button>
@@ -346,6 +347,22 @@
       <button type="button" class="btn btn-sm btn-icon" id="btnCloseSaved" aria-label="Fechar salvos">✕</button>
     </div>
     <div id="savedList" class="drawer-body"></div>
+  </aside>
+
+  <!-- Gaveta Lateral: Imagens Extraídas da Página -->
+  <aside id="imagesDrawer" class="drawer" aria-label="Imagens extraídas da página" hidden>
+    <div class="drawer-header">
+      <div>
+        <h3 id="imagesDrawerTitle">🖼 Imagens da página</h3>
+        <small class="drawer-sub" id="imagesDrawerSub">Resolução original embutida no PDF</small>
+      </div>
+      <button type="button" class="btn btn-sm btn-icon" id="btnCloseImages" aria-label="Fechar imagens">✕</button>
+    </div>
+    <div class="images-toolbar">
+      <button type="button" class="btn btn-sm btn-primary" id="btnDownloadAllImages" disabled>⬇ Baixar todas</button>
+      <button type="button" class="btn btn-sm" id="btnPageSnapshot" title="Salvar a página inteira como imagem PNG em alta resolução">📄 Página inteira</button>
+    </div>
+    <div id="imagesList" class="drawer-body images-grid"></div>
   </aside>
 
   <!-- Notificação Toast -->

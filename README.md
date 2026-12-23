@@ -14,6 +14,7 @@ Aplicativo **100% HTML/CSS/JS** (sem instalação, sem `.exe`, sem servidor e se
 - **Tradução no próprio layout do PDF (Google Lens otimizado):** preserva figuras, logotipos e bordas de tabela intactos enquanto substitui o texto em português no mesmo tamanho, posição e estilo (alternância `Traduzido | Original`).
 - **Tradução Simples lado a lado:** leitura limpa sincronizada com o PDF, destaque bidirecional e clique em qualquer frase ou bloco para pular o áudio.
 - **Filtro automático de texto oculto:** detecta e descarta rascunhos/textos escondidos atrás de máscaras de recorte (`FormXObject`, `beginGroup`/`endGroup` e `Tr=3`), comuns em artigos científicos MDPI/IEEE.
+- **Extração rápida de imagens originais (`🖼 Imagens`):** extrai instantaneamente as figuras embutidas da página atual na resolução nativa (com prévia, cópia com 1 clique, download individual/em lote e opção `📄 Página inteira` em PNG de alta resolução para gráficos vetoriais).
 - **Exportação vetorial ultraleve (`⬇ Baixar` e `💾 Salvar`):** usa `pdf-lib` (`StandardFonts`) para gerar PDFs reais, leves e selecionáveis com **fundo branco padrão**, rodando em segundo plano com barra de progresso não-bloqueante.
 - **Salvos no navegador (`IndexedDB`):** guarde PDFs traduzidos e textos direto em `📁 Salvos`, com botões **Abrir PDF**, **⬇ Baixar**, **Abrir no Studio** e **Excluir**.
 - **Leitura em voz alta contínua:** suporte às vozes neurais do Microsoft Edge (`⚙`), controle de velocidade, virada de página automática e atalhos.

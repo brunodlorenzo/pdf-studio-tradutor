@@ -44,6 +44,7 @@
     targetLangSelect: $('targetLangSelect'),
     btnResetColors: $('btnResetColors'),
 
+    btnImages: $('btnImages'),
     btnDownload: $('btnDownload'),
     btnSave: $('btnSave'),
     btnSaved: $('btnSaved'),
@@ -105,6 +106,13 @@
     savedDrawer: $('savedDrawer'),
     btnCloseSaved: $('btnCloseSaved'),
     savedList: $('savedList'),
+    imagesDrawer: $('imagesDrawer'),
+    imagesDrawerTitle: $('imagesDrawerTitle'),
+    imagesDrawerSub: $('imagesDrawerSub'),
+    btnCloseImages: $('btnCloseImages'),
+    btnDownloadAllImages: $('btnDownloadAllImages'),
+    btnPageSnapshot: $('btnPageSnapshot'),
+    imagesList: $('imagesList'),
     toast: $('toast')
   };
 
@@ -174,7 +182,11 @@
     exportMode: 'save', // 'save' | 'download'
     exportJobId: 0,
     exportActive: false,
-    exportCancelled: false
+    exportCancelled: false,
+
+    // Extração rápida de imagens originais da página
+    extractedImages: [],
+    imagesExtractToken: 0
   };
 
   // ================= UTILITÁRIOS DE COR, FONTE & REDE =================
@@ -1349,6 +1361,10 @@
       els.pdfScrollArea.scrollTop = 0;
       els.transScrollArea.scrollTop = 0;
 
+      if (!els.imagesDrawer.hidden) {
+        loadImagesDrawer();
+      }
+
       if (!pageData.blocks.length) {
         setStatus(`Pág. ${targetPage} sem texto selecionável`, 'ok');
         els.transContainer.innerHTML = '';
@@ -2434,6 +2450,7 @@
 
   async function loadPdfSource(source, displayName, fileSize, startPage = 1, autoStart = cfg.autoSpeak) {
     stopSpeech(false);
+    clearExtractedImages();
     state.pageCache.clear();
     state.pdfName = displayName;
     state.zoomMode = 'fit';
@@ -2616,6 +2633,433 @@
     }
   }
 
+  // ================= EXTRAÇÃO RÁPIDA DE IMAGENS ORIGINAIS DA PÁGINA =================
+  function clearExtractedImages() {
+    for (const img of state.extractedImages) {
+      if (img && img.url) {
+        try { URL.revokeObjectURL(img.url); } catch (_) {}
+      }
+    }
+    state.extractedImages = [];
+  }
+
+  function resolvePdfObj(page, imgId, timeoutMs = 2000) {
+    const store = String(imgId || '').startsWith('g_') ? page.commonObjs : page.objs;
+    if (!store) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(val || null);
+      };
+      const timer = setTimeout(() => done(null), timeoutMs);
+      try {
+        if (typeof store.has === 'function' && store.has(imgId)) {
+          done(store.get(imgId));
+          return;
+        }
+        store.get(imgId, (obj) => done(obj));
+      } catch (_) {
+        done(null);
+      }
+    });
+  }
+
+  function imgDataToPngBlob(imgData) {
+    if (!imgData) return Promise.resolve(null);
+    const width = Number(imgData.width || imgData.naturalWidth || 0);
+    const height = Number(imgData.height || imgData.naturalHeight || 0);
+    if (!width || !height) return Promise.resolve(null);
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return Promise.resolve(null);
+
+    if (imgData.bitmap) {
+      ctx.drawImage(imgData.bitmap, 0, 0, width, height);
+    } else if (
+      (typeof HTMLImageElement !== 'undefined' && imgData instanceof HTMLImageElement) ||
+      (typeof HTMLCanvasElement !== 'undefined' && imgData instanceof HTMLCanvasElement) ||
+      (typeof ImageBitmap !== 'undefined' && imgData instanceof ImageBitmap)
+    ) {
+      ctx.drawImage(imgData, 0, 0, width, height);
+    } else if (imgData.data) {
+      const src = imgData.data;
+      const imageData = ctx.createImageData(width, height);
+      const dst = imageData.data;
+      const kind = imgData.kind;
+      const IK = (window.pdfjsLib && window.pdfjsLib.ImageKind) || { GRAYSCALE_1BPP: 1, RGB_24BPP: 2, RGBA_32BPP: 3 };
+      const pxCount = width * height;
+
+      if (kind === IK.RGBA_32BPP || src.length === pxCount * 4) {
+        dst.set(src.subarray ? src.subarray(0, dst.length) : src);
+      } else if (kind === IK.RGB_24BPP || src.length === pxCount * 3) {
+        for (let s = 0, d = 0; s < pxCount * 3; s += 3, d += 4) {
+          dst[d] = src[s];
+          dst[d + 1] = src[s + 1];
+          dst[d + 2] = src[s + 2];
+          dst[d + 3] = 255;
+        }
+      } else if (kind === IK.GRAYSCALE_1BPP) {
+        const rowBytes = Math.ceil(width / 8);
+        for (let y = 0; y < height; y++) {
+          const rowStart = y * rowBytes;
+          for (let x = 0; x < width; x++) {
+            const byte = src[rowStart + (x >> 3)] || 0;
+            const bit = (byte >> (7 - (x & 7))) & 1;
+            const val = bit ? 255 : 0;
+            const d = (y * width + x) * 4;
+            dst[d] = val;
+            dst[d + 1] = val;
+            dst[d + 2] = val;
+            dst[d + 3] = 255;
+          }
+        }
+      } else if (src.length === pxCount) {
+        for (let i = 0, d = 0; i < pxCount; i++, d += 4) {
+          const v = src[i];
+          dst[d] = v;
+          dst[d + 1] = v;
+          dst[d + 2] = v;
+          dst[d + 3] = 255;
+        }
+      } else {
+        return Promise.resolve(null);
+      }
+      ctx.putImageData(imageData, 0, 0);
+    } else {
+      return Promise.resolve(null);
+    }
+
+    return new Promise((resolve) => {
+      canvas.toBlob((blob) => resolve(blob ? { blob, width, height } : null), 'image/png');
+    });
+  }
+
+  async function extractOriginalImagesFromPage(page, pageNum) {
+    const OPS = window.pdfjsLib && window.pdfjsLib.OPS;
+    if (!OPS || !page) return [];
+
+    const viewport = page.getViewport({ scale: 1 });
+    const opList = await page.getOperatorList();
+    const fns = opList.fnArray || [];
+    const args = opList.argsArray || [];
+
+    // Rastreia CTM + recorte ativo (clip / FormXObject / beginGroup) para ignorar imagens ocultas fora da página
+    const stack = [];
+    let ctm = viewport.transform.slice();
+    let clip = [0, 0, viewport.width, viewport.height];
+    let pendingRectClip = null;
+
+    const seenIds = new Set();
+    const rawEntries = [];
+
+    const isCurrentImageVisible = () => {
+      const box = rectTransform(ctm, [0, 0, 1, 1]);
+      const vis = intersectRect(box, clip);
+      return (vis[2] - vis[0]) > 1 && (vis[3] - vis[1]) > 1;
+    };
+
+    for (let i = 0; i < fns.length; i++) {
+      const fn = fns[i];
+      const a = args[i];
+
+      if (fn === OPS.save) {
+        stack.push({ ctm: ctm.slice(), clip: clip.slice(), pendingRectClip: pendingRectClip ? pendingRectClip.slice() : null });
+      } else if (fn === OPS.restore) {
+        const s = stack.pop();
+        if (s) {
+          ctm = s.ctm;
+          clip = s.clip;
+          pendingRectClip = s.pendingRectClip;
+        }
+      } else if (fn === OPS.transform && a) {
+        ctm = mulMat(ctm, a);
+      } else if (fn === OPS.beginGroup) {
+        stack.push({ ctm: ctm.slice(), clip: clip.slice(), pendingRectClip: pendingRectClip ? pendingRectClip.slice() : null });
+        if (a && a[0] && Array.isArray(a[0].bbox) && a[0].bbox.length === 4) {
+          clip = intersectRect(clip, rectTransform(ctm, a[0].bbox));
+        }
+        pendingRectClip = null;
+      } else if (fn === OPS.endGroup) {
+        const s = stack.pop();
+        if (s) {
+          ctm = s.ctm;
+          clip = s.clip;
+          pendingRectClip = s.pendingRectClip;
+        }
+      } else if (fn === OPS.paintFormXObjectBegin) {
+        stack.push({ ctm: ctm.slice(), clip: clip.slice(), pendingRectClip: null });
+        if (a && a[0]) ctm = mulMat(ctm, a[0]);
+        if (a && a[1] && a[1].length === 4) {
+          clip = intersectRect(clip, rectTransform(ctm, a[1]));
+        }
+        pendingRectClip = null;
+      } else if (fn === OPS.paintFormXObjectEnd) {
+        const s = stack.pop();
+        if (s) {
+          ctm = s.ctm;
+          clip = s.clip;
+          pendingRectClip = s.pendingRectClip;
+        }
+      } else if (fn === OPS.constructPath && a && Array.isArray(a[0]) && Array.isArray(a[1])) {
+        const ops = a[0];
+        const coords = a[1];
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        let ci = 0;
+        const addPt = (x, y) => {
+          const p = applyPt(ctm, x, y);
+          if (p[0] < minX) minX = p[0];
+          if (p[1] < minY) minY = p[1];
+          if (p[0] > maxX) maxX = p[0];
+          if (p[1] > maxY) maxY = p[1];
+        };
+        for (const op of ops) {
+          if (op === OPS.moveTo || op === OPS.lineTo) {
+            addPt(coords[ci], coords[ci + 1]);
+            ci += 2;
+          } else if (op === OPS.curveTo) {
+            addPt(coords[ci + 4], coords[ci + 5]);
+            ci += 6;
+          } else if (op === OPS.curveTo2 || op === OPS.curveTo3) {
+            addPt(coords[ci + 2], coords[ci + 3]);
+            ci += 4;
+          } else if (op === OPS.rectangle) {
+            const x = coords[ci], y = coords[ci + 1], w = coords[ci + 2], h = coords[ci + 3];
+            ci += 4;
+            addPt(x, y);
+            addPt(x + w, y);
+            addPt(x + w, y + h);
+            addPt(x, y + h);
+          }
+        }
+        if (minX < Infinity) pendingRectClip = [minX, minY, maxX, maxY];
+      } else if (fn === OPS.clip || fn === OPS.eoClip) {
+        if (pendingRectClip) clip = intersectRect(clip, pendingRectClip);
+      } else if (fn === OPS.endPath) {
+        pendingRectClip = null;
+      } else if (
+        a && (
+          fn === OPS.paintImageXObject ||
+          fn === OPS.paintImageXObjectRepeat ||
+          (OPS.paintJpegXObject && fn === OPS.paintJpegXObject)
+        )
+      ) {
+        const imgId = a[0];
+        if (typeof imgId === 'string' && !seenIds.has(imgId) && isCurrentImageVisible()) {
+          seenIds.add(imgId);
+          rawEntries.push({ type: 'xobj', id: imgId });
+        }
+      } else if (a && fn === OPS.paintInlineImageXObject) {
+        const inlineObj = a[0];
+        if (inlineObj && inlineObj.width && inlineObj.height && isCurrentImageVisible()) {
+          rawEntries.push({ type: 'inline', data: inlineObj });
+        }
+      }
+    }
+
+    const baseName = (state.pdfName || 'documento')
+      .replace(/\.pdf$/i, '')
+      .replace(/[\\/:*?"<>|\r\n]/g, '_')
+      .trim() || 'documento';
+
+    const results = [];
+    for (const entry of rawEntries) {
+      let imgObj = entry.type === 'inline' ? entry.data : await resolvePdfObj(page, entry.id);
+      if (!imgObj) continue;
+
+      const w = Number(imgObj.width || imgObj.naturalWidth || 0);
+      const h = Number(imgObj.height || imgObj.naturalHeight || 0);
+      // Ignora pequenos artefatos/espaçadores/máscaras de 1px ou ícones minúsculos
+      if (w < 24 || h < 24) continue;
+
+      const converted = await imgDataToPngBlob(imgObj);
+      if (!converted || !converted.blob) continue;
+
+      const idx = results.length + 1;
+      const url = URL.createObjectURL(converted.blob);
+      results.push({
+        index: idx,
+        width: converted.width,
+        height: converted.height,
+        size: converted.blob.size,
+        blob: converted.blob,
+        url,
+        filename: `${baseName}_pag${pageNum}_img${idx}.png`
+      });
+    }
+
+    return results;
+  }
+
+  async function loadImagesDrawer() {
+    if (!state.pdfDoc) {
+      clearExtractedImages();
+      els.imagesDrawerTitle.textContent = '🖼 Imagens da página';
+      els.imagesDrawerSub.textContent = 'Abra um PDF primeiro';
+      els.btnDownloadAllImages.disabled = true;
+      els.btnPageSnapshot.disabled = true;
+      els.imagesList.innerHTML = '';
+      const empty = document.createElement('div');
+      empty.className = 'images-empty';
+      empty.textContent = 'Abra um arquivo PDF para extrair as imagens originais de cada página.';
+      els.imagesList.appendChild(empty);
+      return;
+    }
+
+    const token = ++state.imagesExtractToken;
+    const pageNum = state.currentPage;
+    const docRef = state.pdfDoc;
+
+    els.imagesDrawerTitle.textContent = `🖼 Imagens — Pág. ${pageNum}`;
+    els.imagesDrawerSub.textContent = 'Extraindo imagens originais…';
+    els.btnDownloadAllImages.disabled = true;
+    els.btnPageSnapshot.disabled = false;
+    els.imagesList.innerHTML = '';
+
+    const loadingMsg = document.createElement('div');
+    loadingMsg.className = 'images-empty';
+    loadingMsg.textContent = 'Analisando objetos de imagem desta página…';
+    els.imagesList.appendChild(loadingMsg);
+
+    try {
+      const page = await docRef.getPage(pageNum);
+      if (token !== state.imagesExtractToken || state.pdfDoc !== docRef) return;
+
+      const t0 = performance.now();
+      const extracted = await extractOriginalImagesFromPage(page, pageNum);
+
+      if (token !== state.imagesExtractToken || state.pdfDoc !== docRef) {
+        for (const it of extracted) {
+          try { URL.revokeObjectURL(it.url); } catch (_) {}
+        }
+        return;
+      }
+
+      clearExtractedImages();
+      state.extractedImages = extracted;
+      const elapsedMs = Math.max(1, Math.round(performance.now() - t0));
+
+      els.imagesList.innerHTML = '';
+
+      if (!extracted.length) {
+        els.imagesDrawerSub.textContent = `Nenhuma imagem raster embutida (${elapsedMs} ms)`;
+        els.btnDownloadAllImages.disabled = true;
+        const empty = document.createElement('div');
+        empty.className = 'images-empty';
+        empty.textContent = `Nenhuma imagem bitmap embutida foi encontrada na página ${pageNum}. Se houver gráficos ou figuras vetoriais desenhadas no PDF, clique em "📄 Página inteira" acima para salvar a página em PNG de alta resolução.`;
+        els.imagesList.appendChild(empty);
+        return;
+      }
+
+      els.imagesDrawerSub.textContent = `${extracted.length} ${extracted.length === 1 ? 'imagem original' : 'imagens originais'} (${elapsedMs} ms)`;
+      els.btnDownloadAllImages.disabled = false;
+
+      const frag = document.createDocumentFragment();
+      for (const item of extracted) {
+        const card = document.createElement('div');
+        card.className = 'img-card';
+
+        const thumb = document.createElement('img');
+        thumb.className = 'img-thumb';
+        thumb.src = item.url;
+        thumb.alt = `Imagem ${item.index} da página ${pageNum} (${item.width}×${item.height})`;
+        thumb.title = 'Clique para abrir em resolução original';
+        thumb.loading = 'lazy';
+        thumb.addEventListener('click', () => {
+          window.open(item.url, '_blank', 'noopener');
+        });
+
+        const meta = document.createElement('div');
+        meta.className = 'img-meta';
+        meta.textContent = `#${item.index} • ${item.width} × ${item.height} px • ${formatBytes(item.size)}`;
+
+        const actions = document.createElement('div');
+        actions.className = 'img-actions';
+
+        const btnDl = document.createElement('button');
+        btnDl.type = 'button';
+        btnDl.className = 'btn btn-sm btn-primary';
+        btnDl.textContent = '⬇ Baixar';
+        btnDl.title = `Baixar ${item.filename}`;
+        btnDl.addEventListener('click', () => {
+          triggerBrowserDownload(item.url, item.filename);
+          toast(`Imagem #${item.index} baixada (${item.width}×${item.height})!`);
+        });
+
+        const btnCp = document.createElement('button');
+        btnCp.type = 'button';
+        btnCp.className = 'btn btn-sm';
+        btnCp.textContent = '📋 Copiar';
+        btnCp.title = 'Copiar imagem PNG para a área de transferência';
+        btnCp.addEventListener('click', async () => {
+          try {
+            if (!navigator.clipboard || typeof window.ClipboardItem === 'undefined') {
+              throw new Error('indisponível');
+            }
+            await navigator.clipboard.write([new window.ClipboardItem({ 'image/png': item.blob })]);
+            toast(`Imagem #${item.index} copiada! Cole com Ctrl+V.`);
+          } catch (_) {
+            toast('Seu navegador restringiu cópia de imagem aqui — use ⬇ Baixar.');
+          }
+        });
+
+        actions.append(btnDl, btnCp);
+        card.append(thumb, meta, actions);
+        frag.appendChild(card);
+      }
+
+      els.imagesList.appendChild(frag);
+    } catch (err) {
+      if (token !== state.imagesExtractToken) return;
+      els.imagesDrawerSub.textContent = 'Erro ao extrair imagens';
+      els.imagesList.innerHTML = '';
+      const errEl = document.createElement('div');
+      errEl.className = 'images-empty';
+      errEl.textContent = 'Não foi possível extrair imagens desta página: ' + err.message;
+      els.imagesList.appendChild(errEl);
+    }
+  }
+
+  async function downloadCurrentPageSnapshot() {
+    if (!state.pdfDoc) return toast('Abra um PDF primeiro.');
+    const pageNum = state.currentPage;
+    els.btnPageSnapshot.disabled = true;
+    const prevLabel = els.btnPageSnapshot.textContent;
+    els.btnPageSnapshot.textContent = '⏳ Gerando…';
+    try {
+      const page = await state.pdfDoc.getPage(pageNum);
+      const viewport = page.getViewport({ scale: 2.5 });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('Falha ao gerar PNG.');
+      const baseName = (state.pdfName || 'documento')
+        .replace(/\.pdf$/i, '')
+        .replace(/[\\/:*?"<>|\r\n]/g, '_')
+        .trim() || 'documento';
+      const url = URL.createObjectURL(blob);
+      triggerBrowserDownload(url, `${baseName}_pag${pageNum}.png`);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      toast(`Página ${pageNum} salva em PNG (${canvas.width}×${canvas.height})!`);
+    } catch (err) {
+      toast('Erro ao salvar página como PNG: ' + err.message);
+    } finally {
+      els.btnPageSnapshot.textContent = prevLabel;
+      els.btnPageSnapshot.disabled = !state.pdfDoc;
+    }
+  }
+
   function openDrawer(drawerEl) {
     closeAllDrawers();
     drawerEl.hidden = false;
@@ -2623,6 +3067,7 @@
 
   function closeAllDrawers() {
     els.savedDrawer.hidden = true;
+    els.imagesDrawer.hidden = true;
   }
 
   // ================= DIVISOR REDIMENSIONÁVEL =================
@@ -2856,6 +3301,31 @@
   els.modePdfBtn.addEventListener('click', () => switchMode('pdf'));
   els.modeTextBtn.addEventListener('click', () => switchMode('text'));
 
+  els.btnImages.addEventListener('click', () => {
+    if (!state.pdfDoc) {
+      toast('Abra um PDF primeiro para extrair imagens.');
+      return;
+    }
+    if (els.imagesDrawer.hidden) {
+      openDrawer(els.imagesDrawer);
+      loadImagesDrawer();
+    } else {
+      closeAllDrawers();
+    }
+  });
+  els.btnCloseImages.addEventListener('click', closeAllDrawers);
+
+  els.btnDownloadAllImages.addEventListener('click', () => {
+    const imgs = state.extractedImages;
+    if (!imgs.length) return;
+    imgs.forEach((item, i) => {
+      setTimeout(() => triggerBrowserDownload(item.url, item.filename), i * 160);
+    });
+    toast(`Baixando ${imgs.length} ${imgs.length === 1 ? 'imagem original' : 'imagens originais'}…`);
+  });
+
+  els.btnPageSnapshot.addEventListener('click', downloadCurrentPageSnapshot);
+
   els.btnSaved.addEventListener('click', () => {
     if (els.savedDrawer.hidden) {
       openDrawer(els.savedDrawer);
@@ -2984,7 +3454,7 @@
       e.preventDefault();
       els.btnPlay.click();
     } else if (e.code === 'Escape') {
-      if (!els.savedDrawer.hidden || !els.optionsPopover.hidden) {
+      if (!els.savedDrawer.hidden || !els.imagesDrawer.hidden || !els.optionsPopover.hidden) {
         closeAllDrawers();
         els.optionsPopover.hidden = true;
       } else {
