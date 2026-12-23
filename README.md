@@ -1,51 +1,38 @@
-# PDF Studio — Leitor & Tradutor PDF Vetorial
+# PDF Studio — Leitor & Tradutor PDF Dinâmico (100% Web / HTML)
 
-Aplicativo portátil para Windows para **ler, traduzir em tempo real (estilo Google Lens) e ouvir artigos/documentos PDF** mantendo imagens, gráficos, tabelas e layout original — com exportação real em **PDF vetorial leve e texto selecionável**.
+Aplicativo **100% HTML/CSS/JS** (sem instalação, sem `.exe`, sem servidor e sem bloqueios de administrador ou SmartScreen) para **ler, traduzir em tempo real (estilo Google Lens) e ouvir artigos/documentos PDF** mantendo imagens, gráficos, tabelas e layout original — com exportação real em **PDF vetorial leve e texto selecionável**.
+
+## Acessar Online (GitHub Pages + PWA)
+
+- **Link:** `https://brunodlorenzo.github.io/pdf-studio-tradutor/`
+- **Instalar como aplicativo (opcional):** no Microsoft Edge ou Chrome, clique no ícone **"Instalar aplicativo"** na barra de endereço para abrir em janela própria com atalho na Área de Trabalho.
+- **Privacidade total:** o arquivo PDF nunca é enviado para nenhum servidor — todo o processamento e a exportação vetorial acontecem 100% na memória do seu navegador (apenas o texto a traduzir consulta a API pública de tradução).
 
 ## Principais Recursos
 
-- **Portátil e sem precisar de administrador**: basta abrir o `PDF_Studio.exe` (~1 MB) — **sem Node.js**, **sem instalação** e **sem janela preta de CMD/PowerShell** (fica discretamente na bandeja do sistema ao lado do relógio).
-- **Tradução no próprio layout do PDF**: preserva figuras, logotipos e tabelas intactos, traduzindo apenas o texto para português (com alternância `Traduzido | Original`).
-- **Tradução simples lado a lado**: leitura limpa sincronizada com o PDF, clique em qualquer frase ou bloco para pular o áudio e destaque em tempo real.
-- **Filtro de texto oculto**: detecta e descarta automaticamente rascunhos/textos escondidos atrás de máscaras de recorte (`FormXObject`, `beginGroup` e `Tr=3`), comuns em artigos científicos MDPI/IEEE.
-- **Exportação vetorial leve (`⬇ Baixar` e `💾 Salvar`)**: usa `pdf-lib` + `fontkit` para substituir o texto com fontes equivalentes do Windows (Palatino, Times, Georgia, Calibri ou Arial), mantendo fundo branco padrão e execução **em segundo plano** (você continua usando o app enquanto a barra de progresso avança).
-- **Leitura em voz alta contínua**: suporte às vozes neurais do Microsoft Edge (`⚙`), controle de velocidade, virada de página automática e atalhos (`Espaço`, `Esc`, `←` / `→`).
-- **Modo Texto**: digite livremente (traduz ao clicar em `Traduzir` ou `Ctrl+Enter`) ou cole com `Ctrl+V` para traduzir automaticamente.
-- **Temas e acessibilidade**: Claro, Escuro, Sépia, Alto Contraste, ajuste de tamanho da fonte (`A−` / `A+`) e cores personalizadas.
+- **Zero bloqueios em qualquer PC:** funciona no Windows, Mac, Linux e computadores corporativos (sem `.exe`, sem SmartScreen, sem Node.js e sem permissão de administrador).
+- **Tradução no próprio layout do PDF (Google Lens otimizado):** preserva figuras, logotipos e bordas de tabela intactos enquanto substitui o texto em português no mesmo tamanho, posição e estilo (alternância `Traduzido | Original`).
+- **Tradução Simples lado a lado:** leitura limpa sincronizada com o PDF, destaque bidirecional e clique em qualquer frase ou bloco para pular o áudio.
+- **Filtro automático de texto oculto:** detecta e descarta rascunhos/textos escondidos atrás de máscaras de recorte (`FormXObject`, `beginGroup`/`endGroup` e `Tr=3`), comuns em artigos científicos MDPI/IEEE.
+- **Exportação vetorial ultraleve (`⬇ Baixar` e `💾 Salvar`):** usa `pdf-lib` (`StandardFonts`) para gerar PDFs reais, leves e selecionáveis com **fundo branco padrão**, rodando em segundo plano com barra de progresso não-bloqueante.
+- **Salvos no navegador (`IndexedDB`):** guarde PDFs traduzidos e textos direto em `📁 Salvos`, com botões **Abrir PDF**, **⬇ Baixar**, **Abrir no Studio** e **Excluir**.
+- **Leitura em voz alta contínua:** suporte às vozes neurais do Microsoft Edge (`⚙`), controle de velocidade, virada de página automática e atalhos.
+- **Modo Texto:** digite livremente (traduz ao clicar em `Traduzir` ou `Ctrl+Enter`) ou cole com `Ctrl+V` para traduzir automaticamente.
+- **Temas e acessibilidade:** Claro, Escuro, Sépia, Alto Contraste, ajuste de fonte (`A−` / `A+`) e cores personalizadas.
 
-## Como Usar (Usuário Final)
+## Gerar Versão Portátil em Arquivo Único (`PDF_Studio.html`)
 
-1. Baixe `PDF_Studio.exe` na aba **Releases** do GitHub.
-2. Dê dois cliques em `PDF_Studio.exe` (não precisa de permissão de administrador).
-3. O app abre direto em uma janela própria do Microsoft Edge (com ícone azul **PDF** na bandeja do sistema).
-4. Cole ou digite o caminho completo de um `.pdf` (abre automaticamente), clique em **📂 Procurar** ou arraste o PDF para a janela.
+Se quiser levar o aplicativo inteiro em um único arquivo `.html` (pendrive, e-mail, WhatsApp) e abrir com dois cliques via `file://`:
 
-> **Dica:** para encerrar, clique com o botão direito no ícone **PDF** perto do relógio e escolha **Sair** (ou clique em **`⚙` → `Encerrar PDF Studio`**).
-
-## Como Compilar o `PDF_Studio.exe`
-
-O projeto usa o compilador C# nativo do próprio Windows (`.NET Framework 4.x`, já incluso no Windows 10/11), sem precisar baixar Visual Studio ou SDKs pesados:
-
-- Dê dois cliques em **`Compilar_EXE.bat`** (ou rode `powershell -ExecutionPolicy Bypass -File build_exe.ps1`).
-- O executável final será gerado em `dist\PDF_Studio.exe` com todos os scripts compactados em GZip embutidos.
-
-## Modo Desenvolvimento (Node.js)
-
-Caso prefira rodar diretamente via Node.js para editar a interface:
-
-```bash
-node server.js --open
-```
-
-Ou dê dois cliques em `Iniciar_Tradutor_PDF.bat`.
+- Dê dois cliques em **`Gerar_HTML_Portatil.bat`** (ou rode `powershell -ExecutionPolicy Bypass -File build_html.ps1`).
+- O arquivo único será criado em `dist\PDF_Studio.html` (e copiado para a pasta acima).
 
 ## Estrutura do Projeto
 
-- `src/PdfStudioHost.cs` — Host Windows nativo (WinForms + servidor HTTP loopback + bandeja do sistema + cache LRU de tradução).
-- `index.html`, `style.css`, `app.js` — Interface web local (split-view PDF Lens + tradução simples + leitura em voz alta + exportação vetorial).
-- `vendor/` — Bibliotecas embutidas localmente (`pdf.js`, `pdf-lib`, `fontkit`).
-- `build_exe.ps1` / `Compilar_EXE.bat` — Geração automática do ícone `.ico` e compilação do `PDF_Studio.exe`.
-- `server.js` / `Iniciar_Tradutor_PDF.bat` — Servidor alternativo em Node.js para desenvolvimento.
+- `index.html`, `style.css`, `app.js` — Aplicação principal 100% client-side.
+- `manifest.json`, `sw.js`, `icon.svg` — Suporte a PWA (instalável no Edge/Chrome e cache offline da interface).
+- `vendor/` — Bibliotecas embutidas localmente (`pdf.js`, `pdf.worker.js`, `pdf-lib`).
+- `build_html.ps1` / `Gerar_HTML_Portatil.bat` — Empacotador opcional para gerar um único `PDF_Studio.html`.
 
 ## Atalhos de Teclado
 

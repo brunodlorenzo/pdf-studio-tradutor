@@ -3,33 +3,38 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#2563eb">
+  <meta name="description" content="Leia, traduza no próprio layout (estilo Google Lens), ouça em voz neural e exporte PDFs vetoriais diretamente no navegador.">
   <title>PDF Studio — Leitor &amp; Tradutor Dinâmico</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="stylesheet" href="./style.css">
 </head>
 <body data-theme="claro">
 
   <!-- Barra Superior Compacta e Simétrica -->
   <header class="topbar">
-    <!-- Linha 1: Isometria 50% / 50% (Caixa de Caminho termina exatamente no meio da página) -->
-    <form id="pdfPathForm" class="topbar-source" autocomplete="off">
+    <!-- Linha 1: Isometria 50% / 50% (Caixa do arquivo termina exatamente no meio da página) -->
+    <div class="topbar-source">
       <div class="source-left">
         <div class="brand" aria-label="PDF Studio">
           <span class="brand-dot" aria-hidden="true"></span>
           <span class="brand-name">PDF Studio</span>
         </div>
 
-        <label for="pdfPathInput" class="sr-only">Caminho completo do arquivo PDF</label>
+        <label for="pdfFileDisplay" class="sr-only">Arquivo PDF aberto</label>
         <input
           type="text"
-          id="pdfPathInput"
-          class="path-input"
-          placeholder="Cole ou digite o caminho do PDF (abre automaticamente)…"
-          spellcheck="false"
+          id="pdfFileDisplay"
+          class="path-input file-display-input"
+          placeholder="Clique aqui, em Procurar ou arraste um PDF para abrir…"
+          readonly
+          title="Clique para selecionar um arquivo PDF do seu computador"
         >
       </div>
 
       <div class="source-right">
-        <!-- Barra de carregamento não-bloqueante ao lado do caminho -->
+        <!-- Barra de carregamento não-bloqueante ao lado da caixa do arquivo -->
         <div id="exportProgressBar" class="export-progress-pill" role="status" aria-live="polite" hidden>
           <span class="export-spinner" aria-hidden="true"></span>
           <span id="exportProgressText" class="export-progress-text">Preparando…</span>
@@ -41,7 +46,7 @@
         </div>
 
         <div class="source-right-actions">
-          <button type="button" class="btn" id="btnPickNative" title="Procurar arquivo PDF no computador">
+          <button type="button" class="btn" id="btnPickFile" title="Selecionar arquivo PDF no computador">
             📂 Procurar
           </button>
           <input type="file" id="hiddenFileInput" accept="application/pdf,.pdf" hidden>
@@ -52,7 +57,7 @@
           </div>
         </div>
       </div>
-    </form>
+    </div>
 
     <!-- Linha 2: Controles de Leitura à esquerda | Baixar, Salvar, Salvos e Copiar no canto direito -->
     <div class="topbar-controls">
@@ -140,8 +145,6 @@
                   <option value="es">Espanhol</option>
                 </select>
               </label>
-              <hr class="pop-hr">
-              <button type="button" class="btn btn-sm btn-danger btn-full" id="btnShutdownApp" title="Encerrar o servidor em segundo plano do PDF Studio">⏻ Encerrar PDF Studio</button>
             </div>
           </div>
         </div>
@@ -155,8 +158,8 @@
       <!-- Canto Direito: Baixar, Salvar, Salvos e Copiar -->
       <div class="controls-right">
         <button type="button" class="btn" id="btnDownload" title="Baixar PDF vetorial traduzido direto em Downloads (fundo branco)">⬇ Baixar</button>
-        <button type="button" class="btn" id="btnSave" title="Salvar PDF vetorial traduzido na pasta Salvos (fundo branco)">💾 Salvar</button>
-        <button type="button" class="btn" id="btnSaved" title="Ver PDFs e traduções salvas">📁 Salvos</button>
+        <button type="button" class="btn" id="btnSave" title="Salvar PDF vetorial traduzido neste navegador (IndexedDB)">💾 Salvar</button>
+        <button type="button" class="btn" id="btnSaved" title="Ver PDFs e traduções salvas neste navegador">📁 Salvos</button>
         <button type="button" class="btn" id="btnCopy" title="Copiar toda a tradução desta página">📄 Copiar</button>
       </div>
     </div>
@@ -199,16 +202,11 @@
           <div class="empty-card">
             <div class="empty-icon" aria-hidden="true">📄</div>
             <h3>Abra um PDF para traduzir no próprio layout</h3>
-            <p>Cole ou digite o caminho completo na barra superior (abre automaticamente), arraste um arquivo <strong>.pdf</strong> para cá ou clique em <strong>Procurar</strong>.</p>
+            <p>Clique em <strong>Procurar</strong> ou arraste qualquer arquivo <strong>.pdf</strong> para esta janela. Tudo roda localmente no seu navegador com privacidade total.</p>
             <div class="empty-actions">
               <button type="button" class="btn btn-primary" id="btnEmptyPick">📂 Procurar PDF no PC</button>
             </div>
           </div>
-        </div>
-
-        <!-- Overlay de Arrastar e Soltar -->
-        <div id="dropOverlay" class="drop-overlay" hidden>
-          <div class="drop-inner">Solte o arquivo PDF aqui para abrir</div>
         </div>
 
         <!-- Palco do PDF + Camada Google Lens Traduzida + Destaques -->
@@ -286,6 +284,11 @@
     </div>
   </main>
 
+  <!-- Overlay Global de Arrastar e Soltar PDF -->
+  <div id="dropOverlay" class="drop-overlay drop-overlay-global" hidden>
+    <div class="drop-inner">Solte o arquivo PDF aqui para abrir</div>
+  </div>
+
   <!-- Modal Rápido Não-Bloqueante: Baixar ou Salvar PDF Vetorial Traduzido -->
   <dialog id="savePdfDialog" class="modal-dialog" aria-labelledby="saveDialogTitle">
     <form id="savePdfForm" class="modal-card" method="dialog">
@@ -295,7 +298,7 @@
       </div>
 
       <p class="modal-desc">
-        Gera um <strong>.pdf vetorial leve e real</strong> (texto selecionável, fonte equivalente e imagens intactas) com <strong>fundo branco padrão</strong>. O processo roda em segundo plano para você continuar usando o app.
+        Gera um <strong>.pdf vetorial leve e real</strong> (texto selecionável, imagens intactas) com <strong>fundo branco padrão</strong> direto no navegador. O processo roda em segundo plano para você continuar usando o app.
       </p>
 
       <label class="pop-stack" for="saveFileNameInput">
@@ -338,7 +341,7 @@
     <div class="drawer-header">
       <div>
         <h3>📁 Salvos</h3>
-        <small class="drawer-sub">Pasta Tradutor_PDF\Salvos (.pdf vetorial e .txt)</small>
+        <small class="drawer-sub">Salvos localmente no navegador (IndexedDB)</small>
       </div>
       <button type="button" class="btn btn-sm btn-icon" id="btnCloseSaved" aria-label="Fechar salvos">✕</button>
     </div>
@@ -348,10 +351,10 @@
   <!-- Notificação Toast -->
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
-  <!-- PDF.js + pdf-lib + fontkit Locais -->
-  <script src="/vendor/pdf.min.js"></script>
-  <script src="/vendor/pdf-lib.min.js"></script>
-  <script src="/vendor/fontkit.umd.min.js"></script>
-  <script src="/app.js"></script>
+  <!-- Bibliotecas Locais (carrega worker inline p/ funcionar tanto em file:// quanto em GitHub Pages) -->
+  <script src="./vendor/pdf.min.js"></script>
+  <script src="./vendor/pdf.worker.min.js"></script>
+  <script src="./vendor/pdf-lib.min.js"></script>
+  <script src="./app.js"></script>
 </body>
 </html>

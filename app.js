@@ -2,20 +2,22 @@
   'use strict';
 
   if (window.pdfjsLib) {
-    window.pdfjsLib.GlobalWorkerOptions.workerSrc = '/vendor/pdf.worker.min.js';
+    const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+    if (isHttp && !window.__PDF_STUDIO_SINGLE_FILE__) {
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = './vendor/pdf.worker.min.js';
+    }
   }
 
   const $ = (id) => document.getElementById(id);
 
   const els = {
-    pdfPathForm: $('pdfPathForm'),
-    pdfPathInput: $('pdfPathInput'),
+    pdfFileDisplay: $('pdfFileDisplay'),
     exportProgressBar: $('exportProgressBar'),
     exportProgressText: $('exportProgressText'),
     exportProgressFill: $('exportProgressFill'),
     exportProgressPct: $('exportProgressPct'),
     btnCancelExport: $('btnCancelExport'),
-    btnPickNative: $('btnPickNative'),
+    btnPickFile: $('btnPickFile'),
     hiddenFileInput: $('hiddenFileInput'),
     modePdfBtn: $('modePdfBtn'),
     modeTextBtn: $('modeTextBtn'),
@@ -41,7 +43,6 @@
     chkShowOriginal: $('chkShowOriginal'),
     targetLangSelect: $('targetLangSelect'),
     btnResetColors: $('btnResetColors'),
-    btnShutdownApp: $('btnShutdownApp'),
 
     btnDownload: $('btnDownload'),
     btnSave: $('btnSave'),
@@ -132,16 +133,14 @@
     skipHeaders: stored.skipHeaders !== undefined ? stored.skipHeaders : true,
     showOriginal: stored.showOriginal !== undefined ? stored.showOriginal : false,
     targetLang: stored.targetLang || 'pt',
-    pdfViewMode: stored.pdfViewMode || 'translated', // 'translated' (Lens) | 'original'
-    lastPdfPath: stored.lastPdfPath || ''
+    pdfViewMode: stored.pdfViewMode || 'translated' // 'translated' (Lens) | 'original'
   };
 
   const state = {
     mode: 'pdf', // 'pdf' | 'text'
     pdfDoc: null,
-    pdfPath: '',
     pdfName: '',
-    sourcePdfBytes: null, // Uint8Array preenchido quando aberto via drag-and-drop / input file sem caminho de disco
+    sourcePdfBytes: null, // Uint8Array mantido em memória (100% local)
     currentPage: 1,
     totalPages: 0,
     zoomMode: 'fit',
@@ -152,7 +151,6 @@
     pageCache: new Map(), // pageNum -> { blocks, detectedLang, completed, colorsSampled }
     pageSessionId: 0,
     prefetchToken: 0,
-    pathAutoTimer: null,
 
     // Modo texto rápido
     quickBlocks: [],
@@ -317,26 +315,205 @@
     return btoa(parts.join(''));
   }
 
-  async function apiPost(url, data, timeoutMs = 20000) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data || {}),
-        signal: ctrl.signal
-      });
-      clearTimeout(timer);
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || `Erro HTTP ${res.status}`);
-      return json;
-    } catch (err) {
-      clearTimeout(timer);
-      if (err.name === 'AbortError') throw new Error('Tempo limite esgotado.');
-      throw err;
-    }
+  // ================= TRADUÇÃO DIRETA NO NAVEGADOR (CACHE LRU + RETRY) =================
+  const translationCache = new Map();
+  const MAX_TRANSLATION_CACHE = 1500;
+
+  function cacheGet(key) {
+    if (!translationCache.has(key)) return null;
+    const val = translationCache.get(key);
+    translationCache.delete(key);
+    translationCache.set(key, val);
+    return val;
   }
+
+  function cacheSet(key, val) {
+    if (translationCache.size >= MAX_TRANSLATION_CACHE) {
+      const oldest = translationCache.keys().next().value;
+      translationCache.delete(oldest);
+    }
+    translationCache.set(key, val);
+  }
+
+  function cleanPdfText(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/\r\n/g, '\n')
+      .replace(/([\p{L}\d])-\s*\n\s*([\p{L}\d])/gu, '$1$2')
+      .replace(/([^\n])\n(?!\n)/g, '$1 ')
+      .replace(/[ \t]+/g, ' ')
+      .trim();
+  }
+
+  async function translateSingleChunk(text, targetLang = 'pt', sourceLang = 'auto') {
+    const cacheKey = `${sourceLang}|${targetLang}|${text}`;
+    const cached = cacheGet(cacheKey);
+    if (cached) return cached;
+
+    const url = `https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=${encodeURIComponent(sourceLang)}&tl=${encodeURIComponent(targetLang)}&dt=t&q=${encodeURIComponent(text)}`;
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      try {
+        const res = await fetch(url, { signal: ctrl.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error(`Serviço de tradução retornou HTTP ${res.status}`);
+        const parsed = await res.json();
+        if (!parsed || !Array.isArray(parsed[0])) {
+          throw new Error('Formato inesperado na resposta da tradução.');
+        }
+        const result = {
+          translated: parsed[0].map(item => (item && item[0]) ? item[0] : '').join(''),
+          detectedLang: parsed[2] || sourceLang
+        };
+        cacheSet(cacheKey, result);
+        return result;
+      } catch (err) {
+        clearTimeout(timer);
+        lastErr = err.name === 'AbortError' ? new Error('Tempo limite esgotado ao traduzir.') : err;
+        if (attempt === 0) {
+          await new Promise(r => setTimeout(r, 350));
+        }
+      }
+    }
+    throw lastErr || new Error('Falha ao traduzir.');
+  }
+
+  async function translateDirect(rawText, targetLang = 'pt', sourceLang = 'auto') {
+    const cleaned = cleanPdfText(rawText);
+    if (!cleaned) return { translated: '', detectedLang: 'auto' };
+
+    if (cleaned.length <= 1350) {
+      return await translateSingleChunk(cleaned, targetLang, sourceLang);
+    }
+
+    const pieces = cleaned.split(/\n+/);
+    const chunks = [];
+    let current = '';
+
+    for (const piece of pieces) {
+      if (piece.length > 1300) {
+        if (current) { chunks.push(current.trim()); current = ''; }
+        const subSentences = piece.match(/[^.!?]+[.!?]*\s*/g) || [piece];
+        let subBuf = '';
+        for (const s of subSentences) {
+          if ((subBuf.length + s.length) > 1300 && subBuf) {
+            chunks.push(subBuf.trim());
+            subBuf = s;
+          } else {
+            subBuf += s;
+          }
+        }
+        if (subBuf.trim()) chunks.push(subBuf.trim());
+      } else if ((current.length + piece.length) > 1300 && current) {
+        chunks.push(current.trim());
+        current = piece;
+      } else {
+        current = current ? `${current}\n${piece}` : piece;
+      }
+    }
+    if (current.trim()) chunks.push(current.trim());
+
+    let combined = '';
+    let detectedLang = sourceLang;
+    for (const chunk of chunks) {
+      const res = await translateSingleChunk(chunk, targetLang, sourceLang);
+      if (res.detectedLang && res.detectedLang !== 'auto') detectedLang = res.detectedLang;
+      combined = combined ? `${combined}\n\n${res.translated}` : res.translated;
+    }
+    return { translated: combined, detectedLang };
+  }
+
+  // ================= ARMAZENAMENTO LOCAL NO NAVEGADOR (IndexedDB + FALLBACK) =================
+  const SavedStore = (() => {
+    const DB_NAME = 'PDFStudioDB';
+    const STORE_NAME = 'saved';
+    const memoryFallback = new Map();
+    let dbPromise = null;
+
+    function openDb() {
+      if (dbPromise) return dbPromise;
+      if (typeof indexedDB === 'undefined') {
+        dbPromise = Promise.resolve(null);
+        return dbPromise;
+      }
+      dbPromise = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open(DB_NAME, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE_NAME)) {
+              db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch (_) {
+          resolve(null);
+        }
+      });
+      return dbPromise;
+    }
+
+    async function put(record) {
+      const db = await openDb();
+      if (!db) {
+        memoryFallback.set(record.id, record);
+        return record;
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(record);
+        tx.oncomplete = () => resolve(record);
+        tx.onerror = () => reject(tx.error || new Error('Erro ao gravar no IndexedDB.'));
+      });
+    }
+
+    async function getAll() {
+      const db = await openDb();
+      if (!db) {
+        return Array.from(memoryFallback.values()).sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).getAll();
+        req.onsuccess = () => {
+          const arr = (req.result || []).sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+          resolve(arr);
+        };
+        req.onerror = () => reject(req.error || new Error('Erro ao ler salvos.'));
+      });
+    }
+
+    async function get(id) {
+      const db = await openDb();
+      if (!db) return memoryFallback.get(id) || null;
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error || new Error('Erro ao abrir salvo.'));
+      });
+    }
+
+    async function remove(id) {
+      const db = await openDb();
+      if (!db) {
+        memoryFallback.delete(id);
+        return;
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Erro ao excluir salvo.'));
+      });
+    }
+
+    return { put, getAll, get, remove };
+  })();
 
   // ================= DIVISÃO INTELIGENTE DE FRASES =================
   function splitSentences(text) {
@@ -1335,11 +1512,7 @@
         if (state.currentPage === pageNum) updateSingleBlockUI(blk);
 
         try {
-          const res = await apiPost('/api/translate', {
-            text: blk.original,
-            targetLang: cfg.targetLang,
-            sourceLang: 'auto'
-          }, 12000);
+          const res = await translateDirect(blk.original, cfg.targetLang, 'auto');
 
           if (session !== state.pageSessionId) return;
 
@@ -1427,11 +1600,7 @@
         if (blk.status === 'done') continue;
         blk.status = 'translating';
         try {
-          const res = await apiPost('/api/translate', {
-            text: blk.original,
-            targetLang: cfg.targetLang,
-            sourceLang: 'auto'
-          }, 12000);
+          const res = await translateDirect(blk.original, cfg.targetLang, 'auto');
           if (state.pdfDoc !== docRef || token !== state.prefetchToken) {
             blk.status = 'pending';
             return;
@@ -1451,10 +1620,8 @@
     } catch (_) {}
   }
 
-  function syncCurrentPageToTxt(pageData) {
-    if (!pageData) return;
-    const text = pageData.blocks.map(b => b.translated).filter(Boolean).join('\n\n');
-    apiPost('/api/settext', { text }).catch(() => {});
+  function syncCurrentPageToTxt() {
+    // Versão 100% HTML: dados permanecem apenas na memória/IndexedDB do navegador
   }
 
   // ================= EXPORTAÇÃO VETORIAL NÃO-BLOQUEANTE (BAIXAR / SALVAR) =================
@@ -1502,9 +1669,21 @@
       const def = txt.slice(0, 32).replace(/[\\/:*?"<>|\r\n]/g, ' ').trim();
       const name = prompt('Nome para salvar a tradução:', def);
       if (!name) return;
-      apiPost('/api/save', { name, text: txt, original: els.quickTextInput.value })
-        .then(res => {
-          toast(`Salvo em Salvos\\${res.name}`);
+      const safeName = name.replace(/[\\/:*?"<>|\r\n]/g, ' ').trim() || 'traducao';
+      SavedStore.put({
+        id: safeName,
+        name: safeName,
+        mtime: Date.now(),
+        hasPdf: false,
+        pageCount: null,
+        pdfSize: 0,
+        pdfBlob: null,
+        text: txt,
+        original: els.quickTextInput.value,
+        page: null
+      })
+        .then(() => {
+          toast(`Salvo no navegador: ${safeName}`);
           openDrawer(els.savedDrawer);
           loadSavedDrawer();
         })
@@ -1543,30 +1722,7 @@
     els.saveFileNameInput.select();
   }
 
-  // ================= CONSTRUTOR VETORIAL DE PDF NO NAVEGADOR (pdf-lib + fontkit) =================
-  const browserFontBytesCache = new Map();
-  const BROWSER_FONT_MAP = {
-    palatino: { normal: 'pala.ttf', bold: 'palab.ttf', italic: 'palai.ttf', boldItalic: 'palabi.ttf', std: 'TimesRoman' },
-    times: { normal: 'times.ttf', bold: 'timesbd.ttf', italic: 'timesi.ttf', boldItalic: 'timesbi.ttf', std: 'TimesRoman' },
-    georgia: { normal: 'georgia.ttf', bold: 'georgiab.ttf', italic: 'georgiai.ttf', boldItalic: 'georgiaz.ttf', std: 'TimesRoman' },
-    calibri: { normal: 'calibri.ttf', bold: 'calibrib.ttf', italic: 'calibrii.ttf', boldItalic: 'calibriz.ttf', std: 'Helvetica' },
-    sans: { normal: 'arial.ttf', bold: 'arialbd.ttf', italic: 'ariali.ttf', boldItalic: 'arialbi.ttf', std: 'Helvetica' }
-  };
-
-  async function fetchBrowserFontBytes(ttfFile) {
-    if (browserFontBytesCache.has(ttfFile)) return browserFontBytesCache.get(ttfFile);
-    try {
-      const res = await fetch(`/api/font/${encodeURIComponent(ttfFile)}`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const bytes = new Uint8Array(await res.arrayBuffer());
-      browserFontBytesCache.set(ttfFile, bytes);
-      return bytes;
-    } catch (_) {
-      browserFontBytesCache.set(ttfFile, null);
-      return null;
-    }
-  }
-
+  // ================= CONSTRUTOR VETORIAL DE PDF NO NAVEGADOR (pdf-lib StandardFonts) =================
   function parseCssToPdfRgb(colorStr, rgbFn, fallback) {
     if (!colorStr || typeof colorStr !== 'string') return rgbFn(fallback[0], fallback[1], fallback[2]);
     const s = colorStr.trim();
@@ -1589,11 +1745,31 @@
 
   function sanitizeWinAnsi(str) {
     return String(str || '')
-      .replace(/[\u2010-\u2015]/g, '-')
-      .replace(/[\u2018\u2019]/g, "'")
-      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2010-\u2015\u2212]/g, '-')
+      .replace(/[\u2018\u2019\u2032]/g, "'")
+      .replace(/[\u201C\u201D\u2033]/g, '"')
       .replace(/\u2026/g, '...')
+      .replace(/\u2022/g, '-')
       .replace(/\u00A0/g, ' ')
+      .replace(/≤/g, '<=')
+      .replace(/≥/g, '>=')
+      .replace(/≈/g, '~')
+      .replace(/≠/g, '!=')
+      .replace(/→/g, '->')
+      .replace(/←/g, '<-')
+      .replace(/α/g, 'alpha')
+      .replace(/β/g, 'beta')
+      .replace(/γ/g, 'gamma')
+      .replace(/δ/g, 'delta')
+      .replace(/Δ/g, 'Delta')
+      .replace(/λ/g, 'lambda')
+      .replace(/μ/g, 'u')
+      .replace(/π/g, 'pi')
+      .replace(/σ/g, 'sigma')
+      .replace(/Σ/g, 'Sigma')
+      .replace(/θ/g, 'theta')
+      .replace(/φ/g, 'phi')
+      .replace(/Ω/g, 'Ohm')
       .replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
   }
 
@@ -1608,16 +1784,6 @@
         try { total += font.widthOfTextAtSize(ch, size); } catch (_) { total += size * 0.5; }
       }
       return total;
-    }
-  }
-
-  function filterPdfChars(font, text) {
-    try { font.widthOfTextAtSize(text, 10); return text; } catch (_) {
-      let out = '';
-      for (const ch of text) {
-        try { font.widthOfTextAtSize(ch, 10); out += ch; } catch (_) {}
-      }
-      return out;
     }
   }
 
@@ -1680,13 +1846,11 @@
     if (scope === 'current' && pagesData.length === 1) {
       const targetNum = Math.max(1, Math.min(totalSrcPages, Number(pagesData[0].pageNum || 1)));
       outDoc = await PDFDocument.create();
-      if (window.fontkit) outDoc.registerFontkit(window.fontkit);
       const [copied] = await outDoc.copyPages(srcDoc, [targetNum - 1]);
       outDoc.addPage(copied);
       targetPageMap.set(targetNum, copied);
     } else {
       outDoc = srcDoc;
-      if (window.fontkit) outDoc.registerFontkit(window.fontkit);
       for (const p of pagesData) {
         const pNum = Number(p.pageNum);
         if (pNum >= 1 && pNum <= totalSrcPages) {
@@ -1698,34 +1862,30 @@
     const embeddedCache = new Map();
 
     async function resolveFont(familyHint, isBold, isItalic, isSerif) {
-      let hint = String(familyHint || '').toLowerCase();
-      if (!BROWSER_FONT_MAP[hint]) hint = isSerif ? 'times' : 'sans';
-      const variant = isBold && isItalic ? 'boldItalic' : isBold ? 'bold' : isItalic ? 'italic' : 'normal';
-      const key = `${hint}:${variant}`;
-      if (embeddedCache.has(key)) return embeddedCache.get(key);
-
-      const spec = BROWSER_FONT_MAP[hint];
-      const ttfBytes = window.fontkit ? await fetchBrowserFontBytes(spec[variant] || spec.normal) : null;
-
-      let entry;
-      if (ttfBytes) {
-        try {
-          const font = await outDoc.embedFont(ttfBytes, { subset: true });
-          entry = { font, isStandard: false };
-        } catch (_) {
-          entry = { font: await outDoc.embedFont(StandardFonts[spec.std] || StandardFonts.Helvetica), isStandard: true };
-        }
+      const hint = String(familyHint || '').toLowerCase();
+      const useSerif = hint === 'palatino' || hint === 'times' || hint === 'georgia' || (!hint && isSerif) || (hint !== 'sans' && hint !== 'calibri' && isSerif);
+      let stdKey;
+      if (useSerif) {
+        stdKey = isBold && isItalic
+          ? 'TimesRomanBoldItalic'
+          : isBold
+            ? 'TimesRomanBold'
+            : isItalic
+              ? 'TimesRomanItalic'
+              : 'TimesRoman';
       } else {
-        let stdKey = spec.std;
-        if (stdKey === 'TimesRoman') {
-          stdKey = variant === 'boldItalic' ? 'TimesRomanBoldItalic' : variant === 'bold' ? 'TimesRomanBold' : variant === 'italic' ? 'TimesRomanItalic' : 'TimesRoman';
-        } else {
-          stdKey = variant === 'boldItalic' ? 'HelveticaBoldOblique' : variant === 'bold' ? 'HelveticaBold' : variant === 'italic' ? 'HelveticaOblique' : 'Helvetica';
-        }
-        entry = { font: await outDoc.embedFont(StandardFonts[stdKey]), isStandard: true };
+        stdKey = isBold && isItalic
+          ? 'HelveticaBoldOblique'
+          : isBold
+            ? 'HelveticaBold'
+            : isItalic
+              ? 'HelveticaOblique'
+              : 'Helvetica';
       }
-      embeddedCache.set(key, entry);
-      return entry;
+      if (embeddedCache.has(stdKey)) return embeddedCache.get(stdKey);
+      const font = await outDoc.embedFont(StandardFonts[stdKey]);
+      embeddedCache.set(stdKey, font);
+      return font;
     }
 
     for (const pData of pagesData) {
@@ -1760,8 +1920,8 @@
           }
         }
 
-        const { font, isStandard } = await resolveFont(blk.fontFamilyHint, blk.isBold, blk.isItalic, blk.isSerif);
-        const safeText = isStandard ? sanitizeWinAnsi(text) : filterPdfChars(font, sanitizeCtrlChars(text));
+        const font = await resolveFont(blk.fontFamilyHint, blk.isBold, blk.isItalic, blk.isSerif);
+        const safeText = sanitizeWinAnsi(text);
         if (!safeText.trim()) continue;
 
         const u = blk.unionBox;
@@ -1792,12 +1952,7 @@
           if (baselineY < cropY - fontSize) break;
           try {
             pdfPage.drawText(lines[i], { x: textX, y: baselineY, size: fontSize, font, color: inkRgb });
-          } catch (_) {
-            const cleaned = sanitizeWinAnsi(lines[i]);
-            if (cleaned) {
-              try { pdfPage.drawText(cleaned, { x: textX, y: baselineY, size: fontSize, font, color: inkRgb }); } catch (_) {}
-            }
-          }
+          } catch (_) {}
         }
       }
     }
@@ -1807,7 +1962,6 @@
 
   async function runBackgroundVectorExport({ name, scope, mode, alsoOther }) {
     const docRef = state.pdfDoc;
-    const sourcePdfPath = state.sourcePdfBytes ? '' : state.pdfPath;
     const localBytesRef = state.sourcePdfBytes;
     const totalSrcPages = state.totalPages;
     const targetPageNum = state.currentPage;
@@ -1818,7 +1972,7 @@
     const saveToSalvos = mode === 'save' || alsoOther;
     const download = mode === 'download' || alsoOther;
     const actionLabel = mode === 'download' ? 'Baixando' : 'Salvando';
-    const cleanName = String(name || 'traduzido').replace(/\.pdf$/i, '').trim() || 'traduzido';
+    const cleanName = String(name || 'traduzido').replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|\r\n]/g, ' ').trim() || 'traduzido';
 
     state.exportActive = true;
     state.exportCancelled = false;
@@ -1864,11 +2018,7 @@
               const blk = pendingBlocks[cursor++];
               blk.status = 'translating';
               try {
-                const res = await apiPost('/api/translate', {
-                  text: blk.original,
-                  targetLang: cfg.targetLang,
-                  sourceLang: 'auto'
-                }, 15000);
+                const res = await translateDirect(blk.original, cfg.targetLang, 'auto');
                 blk.translated = (res.translated || '').trim();
                 blk.sentences = splitSentences(blk.translated);
                 blk.status = 'done';
@@ -1924,48 +2074,40 @@
 
       updateExportProgress('Montando PDF vetorial…', 86);
 
-      let origBytes = localBytesRef;
-      if (!origBytes) {
-        const pdfRes = await fetch(`/api/pdf?path=${encodeURIComponent(sourcePdfPath)}`);
-        if (!pdfRes.ok) throw new Error('Não foi possível ler o PDF original.');
-        origBytes = new Uint8Array(await pdfRes.arrayBuffer());
+      if (!localBytesRef) {
+        throw new Error('Bytes do PDF original indisponíveis em memória.');
       }
 
-      const pdfBytes = await buildVectorPdfInBrowser({ origBytes, scope, pagesData });
+      const pdfBytes = await buildVectorPdfInBrowser({ origBytes: localBytesRef, scope, pagesData });
 
       if (state.exportCancelled || jobId !== state.exportJobId) {
         toast('Exportação cancelada.');
         return;
       }
 
-      // Download direto em Downloads via Blob (instantâneo, zero upload!)
+      const pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
+
+      // Download direto em Downloads via Blob (instantâneo!)
       if (download) {
-        const blob = new Blob([pdfBytes], { type: 'application/pdf' });
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(pdfBlob);
         triggerBrowserDownload(url, `${cleanName}.pdf`);
         setTimeout(() => URL.revokeObjectURL(url), 5000);
       }
 
-      let savedName = cleanName;
       if (saveToSalvos) {
-        updateExportProgress('Salvando em Salvos…', 95);
-        const binRes = await fetch(`/api/save-pdf-bin?name=${encodeURIComponent(cleanName)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/pdf' },
-          body: pdfBytes
-        });
-        const binJson = await binRes.json();
-        if (!binRes.ok) throw new Error(binJson.error || 'Erro ao salvar PDF em Salvos.');
-        savedName = binJson.name || cleanName;
-
-        await apiPost('/api/save-meta', {
-          name: savedName,
+        updateExportProgress('Salvando no navegador…', 95);
+        await SavedStore.put({
+          id: cleanName,
+          name: cleanName,
+          mtime: Date.now(),
+          hasPdf: true,
           pageCount: pageNums.length,
-          sourcePdfPath,
-          page: targetPageNum,
+          pdfSize: pdfBytes.byteLength,
+          pdfBlob,
           text: textParts.join('\n\n'),
-          original: origParts.join('\n\n')
-        }, 25000);
+          original: origParts.join('\n\n'),
+          page: targetPageNum
+        });
 
         if (!els.savedDrawer.hidden) loadSavedDrawer();
       }
@@ -1977,7 +2119,7 @@
       } else if (download) {
         toast(`PDF vetorial baixado em Downloads (${sizeStr})!`);
       } else {
-        toast(`PDF vetorial salvo em Salvos\\${savedName}.pdf (${sizeStr})!`);
+        toast(`PDF vetorial salvo no navegador: ${cleanName}.pdf (${sizeStr})!`);
       }
     } catch (err) {
       if (!state.exportCancelled) {
@@ -2272,32 +2414,7 @@
     els.btnNextPage.disabled = !hasDoc || state.currentPage >= state.totalPages;
   }
 
-  async function openPdfByPath(rawPath, autoStart = cfg.autoSpeak) {
-    const trimmed = unquotePath(rawPath);
-    if (!trimmed) {
-      toast('Informe o caminho de um arquivo PDF.');
-      els.pdfPathInput.focus();
-      return;
-    }
-
-    switchMode('pdf');
-    setStatus('Abrindo PDF…', 'busy');
-
-    try {
-      const check = await apiPost('/api/pdf-check', { path: trimmed });
-      els.pdfPathInput.value = check.fullPath;
-      cfg.lastPdfPath = check.fullPath;
-      saveCfg();
-      state.sourcePdfBytes = null;
-
-      await loadPdfSource({ url: `/api/pdf?path=${encodeURIComponent(check.fullPath)}` }, check.name, check.fullPath, autoStart);
-    } catch (err) {
-      setStatus('Erro ao abrir PDF', 'error');
-      toast(err.message);
-    }
-  }
-
-  async function openPdfFileObject(file) {
+  async function openPdfFileObject(file, targetPage = 1, autoStart = cfg.autoSpeak) {
     if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
       toast('Selecione um arquivo com extensão .pdf');
       return;
@@ -2306,24 +2423,23 @@
     setStatus('Carregando arquivo PDF…', 'busy');
     try {
       const buffer = await file.arrayBuffer();
-      state.sourcePdfBytes = new Uint8Array(buffer.slice(0));
-      els.pdfPathInput.value = file.name;
-      await loadPdfSource({ data: new Uint8Array(buffer) }, file.name, file.name, cfg.autoSpeak);
+      const rawBytes = new Uint8Array(buffer.slice(0));
+      state.sourcePdfBytes = rawBytes;
+      await loadPdfSource({ data: new Uint8Array(buffer) }, file.name, file.size, targetPage, autoStart);
     } catch (err) {
       setStatus('Erro ao ler PDF', 'error');
       toast('Não foi possível abrir o PDF: ' + err.message);
     }
   }
 
-  async function loadPdfSource(source, displayName, fullPath, autoStart) {
+  async function loadPdfSource(source, displayName, fileSize, startPage = 1, autoStart = cfg.autoSpeak) {
     stopSpeech(false);
     state.pageCache.clear();
-    state.pdfPath = fullPath;
     state.pdfName = displayName;
     state.zoomMode = 'fit';
 
     els.pdfDocTitle.textContent = displayName;
-    els.pdfDocTitle.title = fullPath;
+    els.pdfDocTitle.title = displayName;
     els.langChip.hidden = true;
 
     const loadingTask = window.pdfjsLib.getDocument({
@@ -2335,11 +2451,13 @@
     const pdf = await loadingTask.promise;
     state.pdfDoc = pdf;
     state.totalPages = pdf.numPages;
-    state.currentPage = 1;
+    state.currentPage = Math.max(1, Math.min(pdf.numPages, startPage || 1));
+    els.pdfFileDisplay.value = `${displayName} (${pdf.numPages} págs • ${formatBytes(fileSize || 0)})`;
+    els.pdfFileDisplay.title = `${displayName} — clique para trocar de arquivo`;
     updatePageNavUI();
 
     closeAllDrawers();
-    await renderPdfPage(1, autoStart);
+    await renderPdfPage(state.currentPage, autoStart);
   }
 
   // ================= MODO TEXTO RÁPIDO =================
@@ -2369,11 +2487,7 @@
     setStatus('Traduzindo texto…', 'busy');
 
     try {
-      const res = await apiPost('/api/translate', {
-        text: cleaned,
-        targetLang: cfg.targetLang,
-        syncTxt: true
-      });
+      const res = await translateDirect(cleaned, cfg.targetLang, 'auto');
       const paragraphs = (res.translated || '').split(/\n{2,}/).filter(p => p.trim());
       state.quickBlocks = paragraphs.map((p, idx) => ({
         id: idx,
@@ -2400,8 +2514,7 @@
 
   async function loadSavedDrawer() {
     try {
-      const res = await fetch('/api/saved');
-      const items = await res.json();
+      const items = await SavedStore.getAll();
       els.savedList.innerHTML = '';
 
       if (!items.length) {
@@ -2420,7 +2533,7 @@
         const title = document.createElement('div');
         title.className = 'drawer-card-title';
         title.textContent = item.name;
-        if (item.hasPdf) {
+        if (item.hasPdf && item.pdfBlob) {
           const pill = document.createElement('span');
           pill.className = 'pdf-pill';
           pill.textContent = item.pageCount ? `PDF • ${item.pageCount} pág.` : 'PDF';
@@ -2435,13 +2548,15 @@
         const actions = document.createElement('div');
         actions.className = 'drawer-card-actions';
 
-        if (item.hasPdf) {
+        if (item.hasPdf && item.pdfBlob) {
           const btnViewPdf = document.createElement('button');
           btnViewPdf.type = 'button';
           btnViewPdf.className = 'btn btn-sm btn-primary';
           btnViewPdf.textContent = 'Abrir PDF';
           btnViewPdf.addEventListener('click', () => {
-            window.open(`/api/saved-pdf/${encodeURIComponent(item.name)}.pdf`, '_blank', 'noopener');
+            const url = URL.createObjectURL(item.pdfBlob);
+            window.open(url, '_blank', 'noopener');
+            setTimeout(() => URL.revokeObjectURL(url), 60000);
           });
           actions.appendChild(btnViewPdf);
 
@@ -2450,7 +2565,9 @@
           btnDl.className = 'btn btn-sm';
           btnDl.textContent = '⬇ Baixar';
           btnDl.addEventListener('click', () => {
-            triggerBrowserDownload(`/api/saved-pdf/${encodeURIComponent(item.name)}.pdf?download=1`, `${item.name}.pdf`);
+            const url = URL.createObjectURL(item.pdfBlob);
+            triggerBrowserDownload(url, `${item.name}.pdf`);
+            setTimeout(() => URL.revokeObjectURL(url), 5000);
             toast(`Baixando ${item.name}.pdf em Downloads!`);
           });
           actions.appendChild(btnDl);
@@ -2458,20 +2575,17 @@
 
         const btnOpen = document.createElement('button');
         btnOpen.type = 'button';
-        btnOpen.className = 'btn btn-sm' + (item.hasPdf ? '' : ' btn-primary');
+        btnOpen.className = 'btn btn-sm' + (item.hasPdf && item.pdfBlob ? '' : ' btn-primary');
         btnOpen.textContent = 'Abrir no Studio';
         btnOpen.addEventListener('click', async () => {
-          const doc = await (await fetch(`/api/saved/${encodeURIComponent(item.name)}`)).json();
           closeAllDrawers();
-          if (doc.pdfPath && doc.pdfPath.toLowerCase().endsWith('.pdf')) {
-            await openPdfByPath(doc.pdfPath, false);
-            if (doc.page && doc.page <= state.totalPages) {
-              await renderPdfPage(doc.page, false);
-            }
+          if (item.hasPdf && item.pdfBlob) {
+            const f = new File([item.pdfBlob], `${item.name}.pdf`, { type: 'application/pdf' });
+            await openPdfFileObject(f, 1, false);
           } else {
             switchMode('text');
-            els.quickTextInput.value = doc.original || '';
-            const paragraphs = (doc.text || '').split(/\n{2,}/).filter(p => p.trim());
+            els.quickTextInput.value = item.original || '';
+            const paragraphs = (item.text || '').split(/\n{2,}/).filter(p => p.trim());
             state.quickBlocks = paragraphs.map((p, idx) => ({
               id: idx, original: '', translated: p.trim(), sentences: splitSentences(p.trim()), status: 'done', boxes: []
             }));
@@ -2487,7 +2601,7 @@
         btnDel.textContent = 'Excluir';
         btnDel.addEventListener('click', async () => {
           if (!confirm(`Excluir "${item.name}"?`)) return;
-          await fetch(`/api/saved/${encodeURIComponent(item.name)}`, { method: 'DELETE' });
+          await SavedStore.remove(item.id);
           loadSavedDrawer();
           toast('Excluído!');
         });
@@ -2539,50 +2653,13 @@
   }
 
   // ================= EVENTOS E INTERAÇÕES =================
-  // Caminho do PDF: abre AUTOMATICAMENTE ao colar, ao terminar de digitar ou ao apertar Enter
-  els.pdfPathForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    clearTimeout(state.pathAutoTimer);
-    openPdfByPath(els.pdfPathInput.value, cfg.autoSpeak);
-  });
-
-  els.pdfPathInput.addEventListener('paste', () => {
-    clearTimeout(state.pathAutoTimer);
-    setTimeout(() => {
-      const val = unquotePath(els.pdfPathInput.value);
-      els.pdfPathInput.value = val;
-      if (val.length > 5 && val.toLowerCase().endsWith('.pdf') && val !== state.pdfPath) {
-        openPdfByPath(val, cfg.autoSpeak);
-      }
-    }, 120);
-  });
-
-  els.pdfPathInput.addEventListener('input', () => {
-    clearTimeout(state.pathAutoTimer);
-    state.pathAutoTimer = setTimeout(() => {
-      const val = unquotePath(els.pdfPathInput.value);
-      if (val.length > 5 && val.toLowerCase().endsWith('.pdf') && val !== state.pdfPath) {
-        openPdfByPath(val, cfg.autoSpeak);
-      }
-    }, 700);
-  });
-
-  async function pickPdfNative() {
-    setStatus('Aguardando seleção…', 'busy');
-    try {
-      const res = await apiPost('/api/pick-pdf', { currentPath: state.pdfPath }, 120000);
-      if (res && !res.cancelled && res.fullPath) {
-        await openPdfByPath(res.fullPath, cfg.autoSpeak);
-      } else {
-        setStatus('Pronto', 'ok');
-      }
-    } catch (_) {
-      els.hiddenFileInput.click();
-    }
+  function triggerFilePicker() {
+    els.hiddenFileInput.click();
   }
 
-  els.btnPickNative.addEventListener('click', pickPdfNative);
-  els.btnEmptyPick.addEventListener('click', pickPdfNative);
+  els.pdfFileDisplay.addEventListener('click', triggerFilePicker);
+  els.btnPickFile.addEventListener('click', triggerFilePicker);
+  els.btnEmptyPick.addEventListener('click', triggerFilePicker);
   els.hiddenFileInput.addEventListener('change', (e) => {
     if (e.target.files && e.target.files[0]) openPdfFileObject(e.target.files[0]);
     e.target.value = '';
@@ -2596,24 +2673,28 @@
     }
   });
 
-  // Drag & Drop no box do PDF
+  // Drag & Drop global em qualquer área da janela
   let dragCounter = 0;
-  els.pdfPane.addEventListener('dragenter', (e) => {
+  document.addEventListener('dragenter', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
     e.preventDefault();
     dragCounter++;
     els.dropOverlay.hidden = false;
   });
-  els.pdfPane.addEventListener('dragover', (e) => e.preventDefault());
-  els.pdfPane.addEventListener('dragleave', () => {
+  document.addEventListener('dragover', (e) => {
+    if (!e.dataTransfer || !Array.from(e.dataTransfer.types || []).includes('Files')) return;
+    e.preventDefault();
+  });
+  document.addEventListener('dragleave', () => {
     dragCounter = Math.max(0, dragCounter - 1);
     if (dragCounter === 0) els.dropOverlay.hidden = true;
   });
-  els.pdfPane.addEventListener('drop', (e) => {
+  document.addEventListener('drop', (e) => {
+    if (!e.dataTransfer || !e.dataTransfer.files || !e.dataTransfer.files.length) return;
     e.preventDefault();
     dragCounter = 0;
     els.dropOverlay.hidden = true;
-    const file = e.dataTransfer?.files?.[0];
-    if (file) openPdfFileObject(file);
+    openPdfFileObject(e.dataTransfer.files[0]);
   });
 
   // Alternar visualização do PDF: Traduzido (Lens) vs Original
@@ -2760,19 +2841,6 @@
     if (v) { cfg.voice = v.name; saveCfg(); }
   });
 
-  if (els.btnShutdownApp) {
-    els.btnShutdownApp.addEventListener('click', async () => {
-      if (!confirm('Encerrar o PDF Studio em segundo plano?')) return;
-      els.optionsPopover.hidden = true;
-      stopSpeech(false);
-      try {
-        await apiPost('/api/shutdown', {}, 4000);
-      } catch (_) {}
-      setStatus('Encerrado', 'ok');
-      toast('PDF Studio encerrado. Você já pode fechar esta janela.');
-    });
-  }
-
   // Popover ⚙
   els.btnOptions.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -2862,7 +2930,7 @@
   });
 
   window.addEventListener('paste', (e) => {
-    if (state.mode !== 'text' || document.activeElement === els.quickTextInput || document.activeElement === els.pdfPathInput) return;
+    if (state.mode !== 'text' || document.activeElement === els.quickTextInput) return;
     const pasted = (e.clipboardData || window.clipboardData)?.getData('text');
     if (pasted) {
       e.preventDefault();
@@ -2898,13 +2966,12 @@
     }
   });
 
-  els.btnClearText.addEventListener('click', async () => {
+  els.btnClearText.addEventListener('click', () => {
     clearTimeout(state.pasteAutoTimer);
     stopSpeech(false);
     els.quickTextInput.value = '';
     state.quickBlocks = [];
     els.quickTextOutput.innerHTML = '<div class="trans-placeholder">A tradução aparecerá aqui.</div>';
-    await apiPost('/api/clear', {}).catch(() => {});
     setStatus('Limpo', 'ok');
   });
 
@@ -2945,7 +3012,12 @@
   window.speechSynthesis.onvoiceschanged = loadVoices;
   loadVoices();
 
-  if (cfg.lastPdfPath) {
-    els.pdfPathInput.value = cfg.lastPdfPath;
+  // Registra Service Worker (PWA instalável) apenas em HTTPS ou localhost (nunca em file://)
+  if (
+    !window.__PDF_STUDIO_SINGLE_FILE__ &&
+    'serviceWorker' in navigator &&
+    (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')
+  ) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 })();

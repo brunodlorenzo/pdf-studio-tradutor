@@ -329,6 +329,15 @@ body {
   background: var(--surface);
 }
 
+.file-display-input {
+  cursor: pointer;
+}
+
+.file-display-input:hover {
+  border-color: var(--accent);
+  background: var(--surface);
+}
+
 .ctrl-group {
   display: inline-flex;
   align-items: center;
@@ -980,6 +989,12 @@ body[data-theme="contraste"] .pdf-reading-tag {
 
 .drop-overlay[hidden] { display: none; }
 
+.drop-overlay-global {
+  position: fixed;
+  inset: 14px;
+  z-index: 120;
+}
+
 .drop-inner {
   background: var(--surface);
   color: var(--accent);
@@ -1166,6 +1181,9 @@ body[data-theme="contraste"] .pdf-reading-tag {
   border-radius: 8px;
   border: 1px solid var(--border);
   min-height: 220px;
+  max-width: none;
+  width: 100%;
+  margin: 0;
 }
 
 /* ================= MODAL DE EXPORTAÇÃO PDF ================= */

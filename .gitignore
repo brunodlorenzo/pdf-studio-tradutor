@@ -1,8 +1,7 @@
-# Pastas geradas / dados pessoais do usuário
+# Pastas geradas / dados locais
+dist/
 Salvos/
 t.txt
-dist/
-build_tmp/
 
 # Logs e arquivos temporários do sistema
 *.log
@@ -11,5 +10,5 @@ Thumbs.db
 .DS_Store
 Desktop.ini
 
-# Node (caso use em desenvolvimento)
+# Node (caso use localmente)
 node_modules/
