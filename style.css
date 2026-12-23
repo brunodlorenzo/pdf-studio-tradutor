@@ -306,6 +306,10 @@ body {
   line-height: 1;
 }
 
+.btn-badge[hidden] {
+  display: none;
+}
+
 body[data-theme="contraste"] .btn-badge {
   color: #000000;
 }
