@@ -145,6 +145,8 @@
                   <option value="es">Espanhol</option>
                 </select>
               </label>
+              <hr class="pop-hr">
+              <div class="popover-version">PDF Studio v1.0.1</div>
             </div>
           </div>
         </div>
@@ -155,8 +157,9 @@
         </div>
       </div>
 
-      <!-- Canto Direito: Baixar, Salvar, Salvos e Copiar -->
+      <!-- Canto Direito: Notas, Imagens, Baixar, Salvar, Salvos e Copiar -->
       <div class="controls-right">
+        <button type="button" class="btn" id="btnNotes" title="Fichamento e marca-texto desta leitura">🖍 Notas<span id="notesCountBadge" class="btn-badge" hidden>0</span></button>
         <button type="button" class="btn" id="btnImages" title="Extrair as imagens originais desta página">🖼 Imagens</button>
         <button type="button" class="btn" id="btnDownload" title="Baixar PDF vetorial traduzido direto em Downloads (fundo branco)">⬇ Baixar</button>
         <button type="button" class="btn" id="btnSave" title="Salvar PDF vetorial traduzido neste navegador (IndexedDB)">💾 Salvar</button>
@@ -363,6 +366,51 @@
       <button type="button" class="btn btn-sm" id="btnPageSnapshot" title="Salvar a página inteira como imagem PNG em alta resolução">📄 Página inteira</button>
     </div>
     <div id="imagesList" class="drawer-body images-grid"></div>
+  </aside>
+
+  <!-- Barra Flutuante de Marca-Texto (aparece ao selecionar texto na tradução) -->
+  <div id="highlightBar" class="highlight-bar" role="toolbar" aria-label="Grifar trecho selecionado" hidden>
+    <div class="hl-tags">
+      <button type="button" class="hl-tag-btn" data-tag="objetivo" title="Marcar como Objetivo">🎯 Objetivo</button>
+      <button type="button" class="hl-tag-btn" data-tag="metodologia" title="Marcar como Metodologia">⚙ Metodologia</button>
+      <button type="button" class="hl-tag-btn" data-tag="resultado" title="Marcar como Resultado">📊 Resultado</button>
+      <button type="button" class="hl-tag-btn active" data-tag="citacao" title="Marcar como Citação">💬 Citação</button>
+      <button type="button" class="hl-tag-btn" data-tag="importante" title="Marcar como Importante">⭐ Importante</button>
+    </div>
+    <div class="hl-note-row">
+      <input type="text" id="hlQuickNote" class="hl-note-input" placeholder="Nota rápida opcional (Enter salva)…" maxlength="500">
+      <button type="button" class="btn btn-sm btn-primary" id="btnHlSave" title="Salvar marcação">Grifar</button>
+      <button type="button" class="btn btn-sm btn-icon" id="btnHlClose" title="Fechar" aria-label="Fechar barra de marca-texto">✕</button>
+    </div>
+  </div>
+
+  <!-- Gaveta Lateral: Fichamento & Marca-Texto -->
+  <aside id="notesDrawer" class="drawer" aria-label="Fichamento e marca-texto" hidden>
+    <div class="drawer-header">
+      <div>
+        <h3 id="notesDrawerTitle">🖍 Fichamento &amp; Notas</h3>
+        <small class="drawer-sub" id="notesDrawerSub">Selecione qualquer trecho na tradução para grifar</small>
+      </div>
+      <button type="button" class="btn btn-sm btn-icon" id="btnCloseNotes" aria-label="Fechar fichamento">✕</button>
+    </div>
+    <div class="notes-toolbar">
+      <div class="notes-export-row">
+        <button type="button" class="btn btn-sm btn-primary" id="btnExportMd" title="Exportar fichamento em Markdown (.md)" disabled>.md</button>
+        <button type="button" class="btn btn-sm" id="btnExportTxt" title="Exportar fichamento em Texto (.txt)" disabled>.txt</button>
+        <button type="button" class="btn btn-sm" id="btnExportDoc" title="Exportar fichamento formatado para Word (.doc)" disabled>Word</button>
+        <button type="button" class="btn btn-sm" id="btnCopyNotes" title="Copiar fichamento completo" disabled>📋 Copiar</button>
+        <button type="button" class="btn btn-sm btn-danger" id="btnClearNotes" title="Limpar todas as marcações deste documento" disabled>🗑</button>
+      </div>
+      <div id="notesFilterRow" class="notes-filter-row" role="group" aria-label="Filtrar por etiqueta">
+        <button type="button" class="filter-chip active" data-filter="all">Todas</button>
+        <button type="button" class="filter-chip" data-filter="objetivo">🎯 Objetivo</button>
+        <button type="button" class="filter-chip" data-filter="metodologia">⚙ Metod.</button>
+        <button type="button" class="filter-chip" data-filter="resultado">📊 Result.</button>
+        <button type="button" class="filter-chip" data-filter="citacao">💬 Citação</button>
+        <button type="button" class="filter-chip" data-filter="importante">⭐ Import.</button>
+      </div>
+    </div>
+    <div id="notesList" class="drawer-body"></div>
   </aside>
 
   <!-- Notificação Toast -->

@@ -44,6 +44,8 @@
     targetLangSelect: $('targetLangSelect'),
     btnResetColors: $('btnResetColors'),
 
+    btnNotes: $('btnNotes'),
+    notesCountBadge: $('notesCountBadge'),
     btnImages: $('btnImages'),
     btnDownload: $('btnDownload'),
     btnSave: $('btnSave'),
@@ -113,6 +115,21 @@
     btnDownloadAllImages: $('btnDownloadAllImages'),
     btnPageSnapshot: $('btnPageSnapshot'),
     imagesList: $('imagesList'),
+    highlightBar: $('highlightBar'),
+    hlQuickNote: $('hlQuickNote'),
+    btnHlSave: $('btnHlSave'),
+    btnHlClose: $('btnHlClose'),
+    notesDrawer: $('notesDrawer'),
+    notesDrawerTitle: $('notesDrawerTitle'),
+    notesDrawerSub: $('notesDrawerSub'),
+    btnCloseNotes: $('btnCloseNotes'),
+    btnExportMd: $('btnExportMd'),
+    btnExportTxt: $('btnExportTxt'),
+    btnExportDoc: $('btnExportDoc'),
+    btnCopyNotes: $('btnCopyNotes'),
+    btnClearNotes: $('btnClearNotes'),
+    notesFilterRow: $('notesFilterRow'),
+    notesList: $('notesList'),
     toast: $('toast')
   };
 
@@ -186,7 +203,14 @@
 
     // Extração rápida de imagens originais da página
     extractedImages: [],
-    imagesExtractToken: 0
+    imagesExtractToken: 0,
+
+    // Fichamento & marca-texto (IndexedDB)
+    docHighlights: [],
+    notesFilter: 'all',
+    pendingSelection: null,
+    selectedHlTag: 'citacao',
+    hlScrollPulseId: ''
   };
 
   // ================= UTILITÁRIOS DE COR, FONTE & REDE =================
@@ -438,11 +462,11 @@
     return { translated: combined, detectedLang };
   }
 
-  // ================= ARMAZENAMENTO LOCAL NO NAVEGADOR (IndexedDB + FALLBACK) =================
-  const SavedStore = (() => {
+  // ================= ARMAZENAMENTO LOCAL NO NAVEGADOR (IndexedDB v2 + FALLBACK) =================
+  const AppDB = (() => {
     const DB_NAME = 'PDFStudioDB';
-    const STORE_NAME = 'saved';
-    const memoryFallback = new Map();
+    const SAVED_STORE = 'saved';
+    const NOTES_STORE = 'highlights';
     let dbPromise = null;
 
     function openDb() {
@@ -453,11 +477,15 @@
       }
       dbPromise = new Promise((resolve) => {
         try {
-          const req = indexedDB.open(DB_NAME, 1);
+          const req = indexedDB.open(DB_NAME, 2);
           req.onupgradeneeded = () => {
             const db = req.result;
-            if (!db.objectStoreNames.contains(STORE_NAME)) {
-              db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+            if (!db.objectStoreNames.contains(SAVED_STORE)) {
+              db.createObjectStore(SAVED_STORE, { keyPath: 'id' });
+            }
+            if (!db.objectStoreNames.contains(NOTES_STORE)) {
+              const ns = db.createObjectStore(NOTES_STORE, { keyPath: 'id' });
+              ns.createIndex('byDoc', 'docKey', { unique: false });
             }
           };
           req.onsuccess = () => resolve(req.result);
@@ -469,8 +497,15 @@
       return dbPromise;
     }
 
+    return { openDb, SAVED_STORE, NOTES_STORE };
+  })();
+
+  const SavedStore = (() => {
+    const STORE_NAME = AppDB.SAVED_STORE;
+    const memoryFallback = new Map();
+
     async function put(record) {
-      const db = await openDb();
+      const db = await AppDB.openDb();
       if (!db) {
         memoryFallback.set(record.id, record);
         return record;
@@ -484,7 +519,7 @@
     }
 
     async function getAll() {
-      const db = await openDb();
+      const db = await AppDB.openDb();
       if (!db) {
         return Array.from(memoryFallback.values()).sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
       }
@@ -500,7 +535,7 @@
     }
 
     async function get(id) {
-      const db = await openDb();
+      const db = await AppDB.openDb();
       if (!db) return memoryFallback.get(id) || null;
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
@@ -511,7 +546,7 @@
     }
 
     async function remove(id) {
-      const db = await openDb();
+      const db = await AppDB.openDb();
       if (!db) {
         memoryFallback.delete(id);
         return;
@@ -525,6 +560,77 @@
     }
 
     return { put, getAll, get, remove };
+  })();
+
+  const NotesStore = (() => {
+    const STORE_NAME = AppDB.NOTES_STORE;
+    const memoryFallback = new Map();
+
+    async function put(record) {
+      const db = await AppDB.openDb();
+      if (!db) {
+        memoryFallback.set(record.id, record);
+        return record;
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(record);
+        tx.oncomplete = () => resolve(record);
+        tx.onerror = () => reject(tx.error || new Error('Erro ao salvar nota.'));
+      });
+    }
+
+    async function getByDoc(docKey) {
+      const sortFn = (a, b) => (a.page || 0) - (b.page || 0) || (a.createdAt || 0) - (b.createdAt || 0);
+      const db = await AppDB.openDb();
+      if (!db) {
+        return Array.from(memoryFallback.values()).filter(r => r.docKey === docKey).sort(sortFn);
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.indexNames.contains('byDoc')
+          ? store.index('byDoc').getAll(docKey)
+          : store.getAll();
+        req.onsuccess = () => {
+          const rows = (req.result || []).filter(r => r.docKey === docKey).sort(sortFn);
+          resolve(rows);
+        };
+        req.onerror = () => reject(req.error || new Error('Erro ao carregar notas.'));
+      });
+    }
+
+    async function remove(id) {
+      const db = await AppDB.openDb();
+      if (!db) {
+        memoryFallback.delete(id);
+        return;
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Erro ao excluir nota.'));
+      });
+    }
+
+    async function clearDoc(docKey) {
+      const existing = await getByDoc(docKey);
+      const db = await AppDB.openDb();
+      if (!db) {
+        for (const item of existing) memoryFallback.delete(item.id);
+        return;
+      }
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        const store = tx.objectStore(STORE_NAME);
+        for (const item of existing) store.delete(item.id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error || new Error('Erro ao limpar notas.'));
+      });
+    }
+
+    return { put, getByDoc, remove, clearDoc };
   })();
 
   // ================= DIVISÃO INTELIGENTE DE FRASES =================
@@ -1465,6 +1571,8 @@
         orig.textContent = blk.original;
         el.appendChild(orig);
       }
+
+      applyHighlightsToBlockElement(el, blk);
     } else if (blk.status === 'error') {
       const errDiv = document.createElement('div');
       errDiv.style.color = 'var(--danger)';
@@ -2474,6 +2582,7 @@
     updatePageNavUI();
 
     closeAllDrawers();
+    await refreshDocHighlights();
     await renderPdfPage(state.currentPage, autoStart);
   }
 
@@ -2491,6 +2600,8 @@
     els.modePdfBtn.setAttribute('aria-selected', String(isPdf));
     els.modeTextBtn.classList.toggle('active', !isPdf);
     els.modeTextBtn.setAttribute('aria-selected', String(!isPdf));
+    hideHighlightBar();
+    refreshDocHighlights();
   }
 
   async function translateQuickText(raw) {
@@ -3060,6 +3171,489 @@
     }
   }
 
+  // ================= FICHAMENTO & MARCA-TEXTO (.md / .txt / Word) =================
+  const HIGHLIGHT_TAGS = {
+    objetivo: { label: 'Objetivo', icon: '🎯', color: '#2563eb', bg: '#eff6ff' },
+    metodologia: { label: 'Metodologia', icon: '⚙', color: '#7c3aed', bg: '#f5f3ff' },
+    resultado: { label: 'Resultado', icon: '📊', color: '#16a34a', bg: '#f0fdf4' },
+    citacao: { label: 'Citação', icon: '💬', color: '#d97706', bg: '#fffbeb' },
+    importante: { label: 'Importante', icon: '⭐', color: '#dc2626', bg: '#fef2f2' }
+  };
+
+  function getCurrentDocKey() {
+    if (state.mode === 'text') return 'text:modo-texto';
+    if (!state.pdfDoc || !state.pdfName) return 'text:sem-pdf';
+    return `pdf:${state.pdfName}::${state.totalPages || 0}`;
+  }
+
+  function getCurrentDocDisplayName() {
+    if (state.mode === 'text') return 'Texto Rápido';
+    return state.pdfName || 'Documento sem título';
+  }
+
+  function updateNotesBadge() {
+    const count = state.docHighlights.length;
+    els.notesCountBadge.textContent = String(count);
+    els.notesCountBadge.hidden = count === 0;
+  }
+
+  function setSelectedHlTag(tag) {
+    if (!HIGHLIGHT_TAGS[tag]) return;
+    state.selectedHlTag = tag;
+    els.highlightBar.querySelectorAll('.hl-tag-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.tag === tag);
+    });
+  }
+
+  function hideHighlightBar() {
+    els.highlightBar.hidden = true;
+    state.pendingSelection = null;
+  }
+
+  function escapeHtmlText(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function applyHighlightsToBlockElement(el, blk) {
+    if (!state.docHighlights.length || !el) return;
+    const isPdf = state.mode === 'pdf';
+    const matching = state.docHighlights.filter((h) => {
+      if (!h.text || h.text.length < 3) return false;
+      if (isPdf && h.page && h.page !== state.currentPage) return false;
+      return h.blockIdx === undefined || h.blockIdx === null || h.blockIdx === blk.id;
+    });
+    if (!matching.length) return;
+
+    const targetRoot = el.firstElementChild;
+    if (!targetRoot || targetRoot.classList.contains('block-original')) return;
+
+    for (const hl of matching) {
+      const needle = hl.text.replace(/\s+/g, ' ').trim();
+      if (!needle) continue;
+      const needleLower = needle.toLowerCase();
+
+      const walker = document.createTreeWalker(targetRoot, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+          if (node.parentElement && node.parentElement.closest('mark.hl-mark')) return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+
+      const textNodes = [];
+      let cur;
+      while ((cur = walker.nextNode())) textNodes.push(cur);
+
+      // Tenta casar dentro de um único text node (rápido e seguro)
+      let matched = false;
+      for (const node of textNodes) {
+        const val = node.nodeValue;
+        const idx = val.toLowerCase().indexOf(needleLower);
+        if (idx >= 0) {
+          const before = val.slice(0, idx);
+          const mid = val.slice(idx, idx + needle.length);
+          const after = val.slice(idx + needle.length);
+          const frag = document.createDocumentFragment();
+          if (before) frag.appendChild(document.createTextNode(before));
+          const mark = document.createElement('mark');
+          mark.className = 'hl-mark';
+          mark.dataset.tag = hl.tag || 'citacao';
+          mark.dataset.hlId = hl.id;
+          mark.title = `${(HIGHLIGHT_TAGS[hl.tag] || HIGHLIGHT_TAGS.citacao).label}${hl.note ? ': ' + hl.note : ''} — clique para abrir nota`;
+          mark.textContent = mid;
+          frag.appendChild(mark);
+          if (after) frag.appendChild(document.createTextNode(after));
+          node.parentNode.replaceChild(frag, node);
+          matched = true;
+          break;
+        }
+      }
+
+      // Fallback para seleções que cruzam múltiplas frases (<span class="sentence">) no mesmo bloco
+      if (!matched && textNodes.length > 1) {
+        const spans = [];
+        let full = '';
+        for (const node of textNodes) {
+          const start = full.length;
+          full += node.nodeValue;
+          spans.push({ node, start, end: full.length });
+        }
+        const matchStart = full.toLowerCase().indexOf(needleLower);
+        if (matchStart >= 0) {
+          const matchEnd = matchStart + needle.length;
+          // Substitui de trás para frente para não invalidar posições
+          for (let i = spans.length - 1; i >= 0; i--) {
+            const sp = spans[i];
+            if (sp.end <= matchStart || sp.start >= matchEnd) continue;
+            const localStart = Math.max(0, matchStart - sp.start);
+            const localEnd = Math.min(sp.node.nodeValue.length, matchEnd - sp.start);
+            if (localEnd <= localStart) continue;
+            const val = sp.node.nodeValue;
+            const frag = document.createDocumentFragment();
+            if (localStart > 0) frag.appendChild(document.createTextNode(val.slice(0, localStart)));
+            const mark = document.createElement('mark');
+            mark.className = 'hl-mark';
+            mark.dataset.tag = hl.tag || 'citacao';
+            mark.dataset.hlId = hl.id;
+            mark.title = `${(HIGHLIGHT_TAGS[hl.tag] || HIGHLIGHT_TAGS.citacao).label}${hl.note ? ': ' + hl.note : ''} — clique para abrir nota`;
+            mark.textContent = val.slice(localStart, localEnd);
+            frag.appendChild(mark);
+            if (localEnd < val.length) frag.appendChild(document.createTextNode(val.slice(localEnd)));
+            sp.node.parentNode.replaceChild(frag, sp.node);
+          }
+        }
+      }
+    }
+  }
+
+  function rerenderActiveTranslationBlocks() {
+    if (state.mode === 'pdf') {
+      const pd = state.pageCache.get(state.currentPage);
+      if (pd && pd.blocks) renderTranslationBlocks(pd.blocks, els.transContainer);
+    } else if (state.quickBlocks.length) {
+      renderTranslationBlocks(state.quickBlocks, els.quickTextOutput);
+    }
+    if (state.isSpeaking && state.activeBlockIdx >= 0) {
+      highlightCurrent(state.activeBlockIdx, state.activeSentIdx, false);
+    }
+  }
+
+  async function refreshDocHighlights() {
+    try {
+      state.docHighlights = await NotesStore.getByDoc(getCurrentDocKey());
+    } catch (_) {
+      state.docHighlights = [];
+    }
+    updateNotesBadge();
+    rerenderActiveTranslationBlocks();
+    if (!els.notesDrawer.hidden) loadNotesDrawer();
+  }
+
+  function maybeShowHighlightBar() {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) {
+      hideHighlightBar();
+      return;
+    }
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (text.length < 3) {
+      hideHighlightBar();
+      return;
+    }
+    const container = state.mode === 'pdf' ? els.transContainer : els.quickTextOutput;
+    const range = sel.getRangeAt(0);
+    if (!container.contains(range.commonAncestorContainer)) {
+      hideHighlightBar();
+      return;
+    }
+    const anchorEl = sel.anchorNode && sel.anchorNode.nodeType === 3 ? sel.anchorNode.parentElement : sel.anchorNode;
+    const blkEl = anchorEl && anchorEl.closest ? anchorEl.closest('.trans-block') : null;
+    const blockIdx = blkEl ? Number(blkEl.dataset.blockIdx) : null;
+
+    state.pendingSelection = {
+      text: text.slice(0, 1200),
+      blockIdx: Number.isFinite(blockIdx) ? blockIdx : null,
+      page: state.mode === 'pdf' ? state.currentPage : null
+    };
+
+    const rect = range.getBoundingClientRect();
+    els.hlQuickNote.value = '';
+    els.highlightBar.hidden = false;
+
+    const barW = els.highlightBar.offsetWidth || 360;
+    const barH = els.highlightBar.offsetHeight || 74;
+    let left = rect.left + (rect.width / 2) - (barW / 2);
+    left = Math.max(8, Math.min(window.innerWidth - barW - 8, left));
+    let top = rect.top - barH - 8;
+    if (top < 8) top = Math.min(window.innerHeight - barH - 8, rect.bottom + 8);
+    els.highlightBar.style.left = `${Math.round(left)}px`;
+    els.highlightBar.style.top = `${Math.round(top)}px`;
+  }
+
+  async function savePendingHighlight(tag) {
+    const pending = state.pendingSelection;
+    if (!pending || !pending.text) {
+      hideHighlightBar();
+      return;
+    }
+    const chosenTag = HIGHLIGHT_TAGS[tag] ? tag : state.selectedHlTag;
+    const note = els.hlQuickNote.value.trim();
+    const record = {
+      id: `hl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      docKey: getCurrentDocKey(),
+      docName: getCurrentDocDisplayName(),
+      page: pending.page,
+      blockIdx: pending.blockIdx,
+      tag: chosenTag,
+      text: pending.text,
+      note,
+      createdAt: Date.now()
+    };
+
+    try {
+      await NotesStore.put(record);
+      hideHighlightBar();
+      window.getSelection()?.removeAllRanges();
+      await refreshDocHighlights();
+      const meta = HIGHLIGHT_TAGS[chosenTag];
+      toast(`${meta.icon} Marcado como ${meta.label}${record.page ? ` (p. ${record.page})` : ''}!`);
+    } catch (err) {
+      toast('Erro ao salvar marcação: ' + err.message);
+    }
+  }
+
+  function getFilteredHighlights() {
+    if (state.notesFilter === 'all') return state.docHighlights;
+    return state.docHighlights.filter(h => h.tag === state.notesFilter);
+  }
+
+  function formatFichamentoMarkdown(items, docName) {
+    const lines = [
+      `# Fichamento — ${docName}`,
+      '',
+      `> Gerado pelo **PDF Studio v1.0.1** em ${new Date().toLocaleString('pt-BR')} • ${items.length} marcação(ões)`,
+      ''
+    ];
+    for (const item of items) {
+      const meta = HIGHLIGHT_TAGS[item.tag] || HIGHLIGHT_TAGS.citacao;
+      const pg = item.page ? ` (p. ${item.page})` : '';
+      lines.push(`## ${meta.icon} ${meta.label}${pg}`);
+      lines.push('');
+      lines.push(`> "${item.text}"${pg}`);
+      if (item.note) {
+        lines.push('');
+        lines.push(`**Nota:** ${item.note}`);
+      }
+      lines.push('');
+    }
+    return lines.join('\n').trim() + '\n';
+  }
+
+  function formatFichamentoText(items, docName) {
+    const lines = [
+      `FICHAMENTO - ${docName}`,
+      `Gerado pelo PDF Studio v1.0.1 em ${new Date().toLocaleString('pt-BR')} (${items.length} marcacoes)`,
+      '='.repeat(64),
+      ''
+    ];
+    for (const item of items) {
+      const meta = HIGHLIGHT_TAGS[item.tag] || HIGHLIGHT_TAGS.citacao;
+      const pg = item.page ? ` (p. ${item.page})` : '';
+      lines.push(`[${meta.label.toUpperCase()}]${pg}`);
+      lines.push(`"${item.text}"${pg}`);
+      if (item.note) lines.push(`Nota: ${item.note}`);
+      lines.push('');
+    }
+    return lines.join('\n').trim() + '\n';
+  }
+
+  function formatFichamentoWordHtml(items, docName) {
+    const cards = items.map((item) => {
+      const meta = HIGHLIGHT_TAGS[item.tag] || HIGHLIGHT_TAGS.citacao;
+      const pg = item.page ? ` (p. ${item.page})` : '';
+      const noteHtml = item.note
+        ? `<p style="margin:6pt 0 0 0;font-size:10.5pt;color:#334155;"><strong>Nota:</strong> ${escapeHtmlText(item.note)}</p>`
+        : '';
+      return `
+        <div style="margin:0 0 12pt 0;padding:8pt 12pt;border-left:4pt solid ${meta.color};background:${meta.bg};page-break-inside:avoid;">
+          <p style="margin:0 0 4pt 0;font-size:10pt;font-weight:bold;color:${meta.color};">${escapeHtmlText(meta.label.toUpperCase())}${escapeHtmlText(pg)}</p>
+          <p style="margin:0;font-size:12pt;line-height:1.5;color:#0f172a;">&ldquo;${escapeHtmlText(item.text)}&rdquo;${escapeHtmlText(pg)}</p>
+          ${noteHtml}
+        </div>`;
+    }).join('\n');
+
+    return `\ufeff<!DOCTYPE html>
+<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<title>Fichamento - ${escapeHtmlText(docName)}</title>
+<style>
+  body { font-family: Arial, sans-serif; font-size: 12pt; line-height: 1.5; color: #0f172a; margin: 3cm 2cm 2cm 3cm; }
+  h1 { font-size: 15pt; margin: 0 0 4pt 0; color: #0f172a; }
+  .meta { font-size: 10pt; color: #475569; margin: 0 0 16pt 0; border-bottom: 1pt solid #cbd5e1; padding-bottom: 8pt; }
+</style>
+</head>
+<body>
+  <h1>Fichamento — ${escapeHtmlText(docName)}</h1>
+  <p class="meta">Gerado pelo PDF Studio v1.0.1 em ${escapeHtmlText(new Date().toLocaleString('pt-BR'))} • ${items.length} marcação(ões)</p>
+  ${cards}
+</body>
+</html>`;
+  }
+
+  function exportFichamento(kind) {
+    const items = state.docHighlights;
+    if (!items.length) return toast('Nenhuma marcação para exportar.');
+    const docName = getCurrentDocDisplayName();
+    const baseName = docName.replace(/\.pdf$/i, '').replace(/[\\/:*?"<>|\r\n]/g, '_').trim() || 'fichamento';
+
+    if (kind === 'copy') {
+      const txt = formatFichamentoText(items, docName);
+      navigator.clipboard.writeText(txt).then(
+        () => toast(`Fichamento copiado (${items.length} marcações)!`),
+        () => toast('Não foi possível copiar automaticamente.')
+      );
+      return;
+    }
+
+    let content = '';
+    let mime = 'text/plain;charset=utf-8';
+    let ext = 'txt';
+    if (kind === 'md') {
+      content = formatFichamentoMarkdown(items, docName);
+      mime = 'text/markdown;charset=utf-8';
+      ext = 'md';
+    } else if (kind === 'txt') {
+      content = formatFichamentoText(items, docName);
+      mime = 'text/plain;charset=utf-8';
+      ext = 'txt';
+    } else if (kind === 'doc') {
+      content = formatFichamentoWordHtml(items, docName);
+      mime = 'application/msword;charset=utf-8';
+      ext = 'doc';
+    }
+
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    triggerBrowserDownload(url, `${baseName}_fichamento.${ext}`);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    toast(`Fichamento exportado: ${baseName}_fichamento.${ext}`);
+  }
+
+  function loadNotesDrawer() {
+    const docName = getCurrentDocDisplayName();
+    const total = state.docHighlights.length;
+    const items = getFilteredHighlights();
+
+    els.notesDrawerTitle.textContent = `🖍 Fichamento (${total})`;
+    els.notesDrawerSub.textContent = docName;
+
+    const hasAny = total > 0;
+    els.btnExportMd.disabled = !hasAny;
+    els.btnExportTxt.disabled = !hasAny;
+    els.btnExportDoc.disabled = !hasAny;
+    els.btnCopyNotes.disabled = !hasAny;
+    els.btnClearNotes.disabled = !hasAny;
+
+    els.notesFilterRow.querySelectorAll('.filter-chip').forEach((chip) => {
+      chip.classList.toggle('active', chip.dataset.filter === state.notesFilter);
+    });
+
+    els.notesList.innerHTML = '';
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'drawer-card-meta';
+      empty.textContent = total === 0
+        ? 'Selecione qualquer trecho na tradução (à direita ou no modo Texto) para grifar com etiqueta de cor e salvar aqui.'
+        : 'Nenhuma marcação corresponde a este filtro.';
+      els.notesList.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const meta = HIGHLIGHT_TAGS[item.tag] || HIGHLIGHT_TAGS.citacao;
+      const card = document.createElement('div');
+      card.className = 'note-card' + (state.hlScrollPulseId === item.id ? ' pulse' : '');
+      card.dataset.tag = item.tag || 'citacao';
+      card.dataset.hlId = item.id;
+
+      const head = document.createElement('div');
+      head.className = 'note-card-head';
+
+      const pill = document.createElement('span');
+      pill.className = 'note-tag-pill';
+      pill.textContent = `${meta.icon} ${meta.label}`;
+      head.appendChild(pill);
+
+      if (item.page) {
+        const pgBtn = document.createElement('button');
+        pgBtn.type = 'button';
+        pgBtn.className = 'note-page-btn';
+        pgBtn.textContent = `p. ${item.page}`;
+        pgBtn.title = `Ir para a página ${item.page}`;
+        pgBtn.addEventListener('click', () => {
+          if (state.mode === 'pdf' && state.pdfDoc) {
+            renderPdfPage(item.page, false);
+          }
+        });
+        head.appendChild(pgBtn);
+      }
+
+      const excerpt = document.createElement('div');
+      excerpt.className = 'note-excerpt';
+      excerpt.textContent = `"${item.text}"`;
+
+      card.append(head, excerpt);
+
+      if (item.note) {
+        const comment = document.createElement('div');
+        comment.className = 'note-comment';
+        comment.textContent = item.note;
+        card.appendChild(comment);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'drawer-card-actions';
+
+      const btnEdit = document.createElement('button');
+      btnEdit.type = 'button';
+      btnEdit.className = 'btn btn-sm';
+      btnEdit.textContent = '✏ Nota';
+      btnEdit.addEventListener('click', async () => {
+        const nextNote = prompt('Editar nota desta marcação:', item.note || '');
+        if (nextNote === null) return;
+        item.note = nextNote.trim();
+        await NotesStore.put(item);
+        await refreshDocHighlights();
+        toast('Nota atualizada!');
+      });
+
+      const btnCopy = document.createElement('button');
+      btnCopy.type = 'button';
+      btnCopy.className = 'btn btn-sm';
+      btnCopy.textContent = '📋 Copiar';
+      btnCopy.addEventListener('click', () => {
+        const pg = item.page ? ` (p. ${item.page})` : '';
+        const out = `"${item.text}"${pg}${item.note ? '\nNota: ' + item.note : ''}`;
+        navigator.clipboard.writeText(out);
+        toast('Trecho copiado!');
+      });
+
+      const btnDel = document.createElement('button');
+      btnDel.type = 'button';
+      btnDel.className = 'btn btn-sm btn-danger';
+      btnDel.textContent = '🗑';
+      btnDel.title = 'Excluir marcação';
+      btnDel.addEventListener('click', async () => {
+        await NotesStore.remove(item.id);
+        await refreshDocHighlights();
+        toast('Marcação removida.');
+      });
+
+      actions.append(btnEdit, btnCopy, btnDel);
+      card.appendChild(actions);
+      frag.appendChild(card);
+    }
+    els.notesList.appendChild(frag);
+
+    if (state.hlScrollPulseId) {
+      const target = els.notesList.querySelector(`.note-card[data-hl-id="${state.hlScrollPulseId}"]`);
+      if (target) target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      const clearId = state.hlScrollPulseId;
+      setTimeout(() => {
+        if (state.hlScrollPulseId === clearId) state.hlScrollPulseId = '';
+        const el = els.notesList.querySelector(`.note-card[data-hl-id="${clearId}"]`);
+        if (el) el.classList.remove('pulse');
+      }, 1500);
+    }
+  }
+
   function openDrawer(drawerEl) {
     closeAllDrawers();
     drawerEl.hidden = false;
@@ -3068,6 +3662,8 @@
   function closeAllDrawers() {
     els.savedDrawer.hidden = true;
     els.imagesDrawer.hidden = true;
+    els.notesDrawer.hidden = true;
+    hideHighlightBar();
   }
 
   // ================= DIVISOR REDIMENSIONÁVEL =================
@@ -3178,6 +3774,13 @@
         state.activeBlockIdx = Number(startSent.dataset.blockIdx);
         state.activeSentIdx = Number(startSent.dataset.sentIdx);
       }
+      return;
+    }
+    const markEl = e.target.closest('mark.hl-mark');
+    if (markEl && markEl.dataset.hlId) {
+      state.hlScrollPulseId = markEl.dataset.hlId;
+      openDrawer(els.notesDrawer);
+      loadNotesDrawer();
       return;
     }
     const sp = e.target.closest('.sentence');
@@ -3300,6 +3903,70 @@
   // Modos e Ações do canto direito
   els.modePdfBtn.addEventListener('click', () => switchMode('pdf'));
   els.modeTextBtn.addEventListener('click', () => switchMode('text'));
+
+  els.btnNotes.addEventListener('click', () => {
+    if (els.notesDrawer.hidden) {
+      openDrawer(els.notesDrawer);
+      loadNotesDrawer();
+    } else {
+      closeAllDrawers();
+    }
+  });
+  els.btnCloseNotes.addEventListener('click', closeAllDrawers);
+
+  els.btnExportMd.addEventListener('click', () => exportFichamento('md'));
+  els.btnExportTxt.addEventListener('click', () => exportFichamento('txt'));
+  els.btnExportDoc.addEventListener('click', () => exportFichamento('doc'));
+  els.btnCopyNotes.addEventListener('click', () => exportFichamento('copy'));
+  els.btnClearNotes.addEventListener('click', async () => {
+    if (!state.docHighlights.length) return;
+    if (!confirm(`Limpar todas as ${state.docHighlights.length} marcações deste documento?`)) return;
+    await NotesStore.clearDoc(getCurrentDocKey());
+    await refreshDocHighlights();
+    toast('Fichamento limpo!');
+  });
+
+  els.notesFilterRow.addEventListener('click', (e) => {
+    const chip = e.target.closest('.filter-chip');
+    if (!chip) return;
+    state.notesFilter = chip.dataset.filter || 'all';
+    loadNotesDrawer();
+  });
+
+  els.highlightBar.addEventListener('click', (e) => {
+    const tagBtn = e.target.closest('.hl-tag-btn');
+    if (tagBtn) {
+      setSelectedHlTag(tagBtn.dataset.tag);
+      savePendingHighlight(tagBtn.dataset.tag);
+    }
+  });
+  els.btnHlSave.addEventListener('click', () => savePendingHighlight(state.selectedHlTag));
+  els.btnHlClose.addEventListener('click', hideHighlightBar);
+  els.hlQuickNote.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      savePendingHighlight(state.selectedHlTag);
+    } else if (e.key === 'Escape') {
+      hideHighlightBar();
+    }
+  });
+
+  const scheduleSelectionCheck = () => setTimeout(maybeShowHighlightBar, 20);
+  els.transContainer.addEventListener('mouseup', scheduleSelectionCheck);
+  els.transContainer.addEventListener('keyup', scheduleSelectionCheck);
+  els.quickTextOutput.addEventListener('mouseup', scheduleSelectionCheck);
+  els.quickTextOutput.addEventListener('keyup', scheduleSelectionCheck);
+
+  document.addEventListener('mousedown', (e) => {
+    if (!els.highlightBar.hidden && !els.highlightBar.contains(e.target)) {
+      if (!els.transContainer.contains(e.target) && !els.quickTextOutput.contains(e.target)) {
+        hideHighlightBar();
+      }
+    }
+  });
+  els.transScrollArea.addEventListener('scroll', () => {
+    if (!els.highlightBar.hidden) hideHighlightBar();
+  }, { passive: true });
 
   els.btnImages.addEventListener('click', () => {
     if (!state.pdfDoc) {
@@ -3454,7 +4121,7 @@
       e.preventDefault();
       els.btnPlay.click();
     } else if (e.code === 'Escape') {
-      if (!els.savedDrawer.hidden || !els.imagesDrawer.hidden || !els.optionsPopover.hidden) {
+      if (!els.savedDrawer.hidden || !els.imagesDrawer.hidden || !els.notesDrawer.hidden || !els.highlightBar.hidden || !els.optionsPopover.hidden) {
         closeAllDrawers();
         els.optionsPopover.hidden = true;
       } else {
@@ -3479,6 +4146,7 @@
   // ================= INICIALIZAÇÃO =================
   applyCfg(false);
   setupResizer();
+  refreshDocHighlights();
   window.speechSynthesis.onvoiceschanged = loadVoices;
   loadVoices();
 

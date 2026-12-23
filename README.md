@@ -1,4 +1,4 @@
-# PDF Studio — Leitor & Tradutor PDF Dinâmico (100% Web / HTML)
+# PDF Studio v1.0.1 — Leitor & Tradutor PDF Dinâmico (100% Web / HTML)
 
 Aplicativo **100% HTML/CSS/JS** (sem instalação, sem `.exe`, sem servidor e sem bloqueios de administrador ou SmartScreen) para **ler, traduzir em tempo real (estilo Google Lens) e ouvir artigos/documentos PDF** mantendo imagens, gráficos, tabelas e layout original — com exportação real em **PDF vetorial leve e texto selecionável**.
 
@@ -14,6 +14,7 @@ Aplicativo **100% HTML/CSS/JS** (sem instalação, sem `.exe`, sem servidor e se
 - **Tradução no próprio layout do PDF (Google Lens otimizado):** preserva figuras, logotipos e bordas de tabela intactos enquanto substitui o texto em português no mesmo tamanho, posição e estilo (alternância `Traduzido | Original`).
 - **Tradução Simples lado a lado:** leitura limpa sincronizada com o PDF, destaque bidirecional e clique em qualquer frase ou bloco para pular o áudio.
 - **Filtro automático de texto oculto:** detecta e descarta rascunhos/textos escondidos atrás de máscaras de recorte (`FormXObject`, `beginGroup`/`endGroup` e `Tr=3`), comuns em artigos científicos MDPI/IEEE.
+- **Fichamento & Marca-Texto (`🖍 Notas`):** selecione qualquer trecho na tradução para grifar com etiquetas de cor (*Objetivo*, *Metodologia*, *Resultado*, *Citação*, *Importante*) + nota rápida, salvando automaticamente no navegador com o número da página `(p. X)` e exportação completa em **`.md`**, **`.txt`**, **Word (`.doc`)** ou cópia rápida.
 - **Extração rápida de imagens originais (`🖼 Imagens`):** extrai instantaneamente as figuras embutidas da página atual na resolução nativa (com prévia, cópia com 1 clique, download individual/em lote e opção `📄 Página inteira` em PNG de alta resolução para gráficos vetoriais).
 - **Exportação vetorial ultraleve (`⬇ Baixar` e `💾 Salvar`):** usa `pdf-lib` (`StandardFonts`) para gerar PDFs reais, leves e selecionáveis com **fundo branco padrão**, rodando em segundo plano com barra de progresso não-bloqueante.
 - **Salvos no navegador (`IndexedDB`):** guarde PDFs traduzidos e textos direto em `📁 Salvos`, com botões **Abrir PDF**, **⬇ Baixar**, **Abrir no Studio** e **Excluir**.
